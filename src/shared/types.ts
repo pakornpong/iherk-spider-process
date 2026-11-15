@@ -6,7 +6,13 @@
  * (see applyOps in app/main.ts).
  */
 
-export type NodeKind = "start" | "process" | "decision" | "gateway" | "data" | "end";
+/**
+ * Two families in one map: a breakdown (project → module → function, nested as
+ * deep as you like) and the flow kinds that describe how work moves.
+ */
+export type NodeKind =
+  | "project" | "module" | "function"
+  | "start" | "process" | "decision" | "gateway" | "data" | "end";
 export type NodeStatus = "idea" | "todo" | "doing" | "blocked" | "done";
 export type EdgeHue = "cyan" | "amber" | "mint" | "violet" | "rose";
 
@@ -17,7 +23,6 @@ export interface FlowNode {
   kind: NodeKind;
   status: NodeStatus;
   owner: string;
-  est: string;
   /** Canvas position. Written by auto-layout unless `pinned`. */
   x: number;
   y: number;
@@ -95,7 +100,6 @@ export interface AddNodeOp {
   kind?: string;
   status?: string;
   owner?: string;
-  est?: string;
   /** Ids of nodes that feed this one. */
   after?: string[] | string;
   label?: string;
@@ -108,7 +112,6 @@ export interface UpdateNodeOp {
   kind?: string;
   status?: string;
   owner?: string;
-  est?: string;
 }
 export interface DeleteNodeOp { op: "delete_node"; id: string }
 export interface ConnectOp { op: "connect"; from: string; to: string; label?: string }
@@ -134,7 +137,7 @@ export interface HealthResponse {
 export interface AiRequest {
   command: string;
   graph: Pick<Graph, "goal"> & {
-    nodes: Array<Pick<FlowNode, "id" | "title" | "detail" | "kind" | "status" | "owner" | "est">>;
+    nodes: Array<Pick<FlowNode, "id" | "title" | "detail" | "kind" | "status" | "owner">>;
     edges: Array<Pick<FlowEdge, "from" | "to" | "label">>;
   };
   selected: string | null;

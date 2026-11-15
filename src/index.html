@@ -154,6 +154,23 @@ textarea.ask-box::placeholder{color:var(--fg-3)}
 .log .txt{min-width:0;flex:1}
 .log .txt span{display:block;color:var(--fg-3);font-size:11px;margin-top:1px}
 
+/* ---------- structure tree ---------- */
+.tree,.tree ul{list-style:none;margin:0;padding:0}
+.tree ul{margin-left:9px;padding-left:10px;border-left:1px solid var(--line)}
+.tree li{margin:1px 0}
+.tree button{
+  width:100%;display:flex;align-items:center;gap:8px;text-align:left;
+  background:transparent;border:1px solid transparent;border-radius:7px;padding:6px 8px;cursor:pointer;
+}
+.tree button:hover{background:var(--bg-3);border-color:var(--line)}
+.tree button[aria-current="true"]{background:var(--bg-4);border-color:var(--cyan)}
+.tree .sw{width:8px;height:8px;border-radius:2px;flex:none}
+.tree .tt{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px}
+.tree .kd{
+  flex:none;font-family:var(--ff-dsp);font-size:9px;letter-spacing:.08em;
+  color:var(--fg-3);border:1px solid var(--line);border-radius:999px;padding:1px 6px;
+}
+
 /* ---------- node list ---------- */
 .nlist{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:4px}
 .nlist button{
@@ -351,7 +368,7 @@ hr.div{border:0;border-top:1px solid var(--line);margin:14px 0}
     <aside class="panel left" id="sidebar">
       <div class="tabs" role="tablist">
         <button class="tab" id="tab-ai" role="tab" aria-selected="true" aria-controls="pane-ai" type="button">สั่งงาน AI</button>
-        <button class="tab" id="tab-list" role="tab" aria-selected="false" aria-controls="pane-list" type="button">จุดทั้งหมด</button>
+        <button class="tab" id="tab-list" role="tab" aria-selected="false" aria-controls="pane-list" type="button">โครงสร้าง</button>
         <button class="tab" id="tab-log" role="tab" aria-selected="false" aria-controls="pane-log" type="button">บันทึก</button>
         <button class="btn icon closer" id="closeLeft" type="button" style="margin-left:auto;align-self:center" aria-label="ปิดแผง">✕</button>
       </div>
@@ -379,8 +396,8 @@ hr.div{border:0;border-top:1px solid var(--line);margin:14px 0}
         </div>
 
         <div class="pad" id="pane-list" role="tabpanel" aria-labelledby="tab-list" hidden>
-          <h2 class="sec">จุดทั้งหมด <span id="listCount" style="color:var(--fg-3)"></span></h2>
-          <ul class="nlist" id="nodeList"></ul>
+          <h2 class="sec">โครงสร้าง <span id="listCount" style="color:var(--fg-3)"></span></h2>
+          <ul class="tree" id="nodeList"></ul>
         </div>
 
         <div class="pad" id="pane-log" role="tabpanel" aria-labelledby="tab-log" hidden>
@@ -425,7 +442,8 @@ hr.div{border:0;border-top:1px solid var(--line);margin:14px 0}
           <h3 id="emptyTitle">ยังไม่มีผังในนี้</h3>
           <p id="emptyText">เริ่มจากผังตัวอย่าง แล้วลากแก้ได้เลย หรือให้ AI ร่างให้จากเป้าหมายที่คุณพิมพ์</p>
           <div class="row">
-            <button class="btn primary" id="seedBtn" type="button">ใส่ผังตัวอย่าง</button>
+            <button class="btn primary" id="projectBtn" type="button">เริ่มจากโปรเจค</button>
+            <button class="btn" id="seedBtn" type="button">ใส่ผังตัวอย่าง</button>
             <button class="btn" id="blankBtn" type="button">เริ่มจากจุดแรกจุดเดียว</button>
           </div>
         </div>

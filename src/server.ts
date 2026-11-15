@@ -177,9 +177,11 @@ function runClaude(prompt: string, signal?: AbortSignal): Promise<ClaudeRun> {
   });
 }
 
-const OPS_SPEC = `รูปแบบ op ที่ใช้ได้ (ops เป็น array เรียงตามลำดับที่ต้องทำ):
-{"op":"add_node","id":"ตั้งไอดีใหม่สั้นๆ","title":"ชื่อจุด","detail":"จุดนี้ทำอะไร","kind":"process|decision|gateway|start|end|data","status":"idea|todo|doing|blocked|done","owner":"","est":"","after":["ไอดีจุดที่ส่งงานมาที่จุดนี้"],"label":"เงื่อนไขบนเส้น (ถ้ามี)"}
-{"op":"update_node","id":"...","title":"...","detail":"...","kind":"...","status":"...","owner":"...","est":"..."}   // ใส่เฉพาะฟิลด์ที่ต้องการแก้
+const OPS_SPEC = `ชนิดจุดมีสองกลุ่ม: กลุ่มโครงสร้าง project / module / function (ใช้ไล่ชั้น โปรเจค → โมดูล → โมดูลย่อย → ฟังก์ชัน ซ้อนลึกเท่าไรก็ได้ โดยเส้นจากพ่อไปลูกคือการบรรจุ) และกลุ่มกระบวนการ start / process / decision / gateway / data / end
+
+รูปแบบ op ที่ใช้ได้ (ops เป็น array เรียงตามลำดับที่ต้องทำ):
+{"op":"add_node","id":"ตั้งไอดีใหม่สั้นๆ","title":"ชื่อจุด","detail":"จุดนี้ทำอะไร","kind":"project|module|function|start|process|decision|gateway|data|end","status":"idea|todo|doing|blocked|done","owner":"","after":["ไอดีจุดที่ส่งงานมาที่จุดนี้"],"label":"เงื่อนไขบนเส้น (ถ้ามี)"}
+{"op":"update_node","id":"...","title":"...","detail":"...","kind":"...","status":"...","owner":"..."}   // ใส่เฉพาะฟิลด์ที่ต้องการแก้
 {"op":"delete_node","id":"..."}
 {"op":"connect","from":"...","to":"...","label":"เงื่อนไข"}
 {"op":"disconnect","from":"...","to":"..."}

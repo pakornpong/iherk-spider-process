@@ -40,6 +40,9 @@ type Shape = "pill" | "rect" | "diamond" | "gate" | "doc";
 interface KindSpec { label: string; w: number; h: number; shape: Shape; hue: EdgeHue }
 
 const KINDS: Record<NodeKind, KindSpec> = {
+  project: { label: "โปรเจค",        w: 216, h: 76,  shape: "rect",    hue: "violet" },
+  module:  { label: "โมดูล",         w: 192, h: 64,  shape: "rect",    hue: "cyan" },
+  function:{ label: "ฟังก์ชัน",      w: 176, h: 52,  shape: "rect",    hue: "mint" },
   start:   { label: "เริ่ม",         w: 142, h: 44,  shape: "pill",    hue: "mint" },
   process: { label: "งาน",           w: 192, h: 66,  shape: "rect",    hue: "cyan" },
   decision:{ label: "ตัดสินใจ",      w: 112, h: 112, shape: "diamond", hue: "amber" },
@@ -58,23 +61,35 @@ const EDGE_HUES: EdgeHue[] = ["cyan", "amber", "mint", "violet", "rose"];
 const COLW = 262, ROWH = 118;
 
 const isKind = (v: unknown): v is NodeKind => typeof v === "string" && v in KINDS;
+
+/** What a new child of this node should be, so a breakdown keeps going down a level. */
+const CHILD_KIND: Partial<Record<NodeKind, NodeKind>> = {
+  project: "module",
+  module: "module",     // a module nests into modules; switch one to ฟังก์ชัน when it is a leaf
+  function: "function",
+};
+const CHILD_LABEL: Partial<Record<NodeKind, string>> = {
+  project: "เพิ่มโมดูลย่อย",
+  module: "เพิ่มโมดูลย่อย",
+  function: "เพิ่มฟังก์ชันย่อย",
+};
 const isStatus = (v: unknown): v is NodeStatus => typeof v === "string" && v in STATUSES;
 
 const SAMPLE: Graph = {
   goal: { title: "เปิดตัวฟีเจอร์ใหม่", detail: "ตั้งแต่รับโจทย์จนปล่อยขึ้นใช้งานจริง" },
   nodes: ([
-    { id:"n1", title:"รับโจทย์จากลูกค้า", detail:"สรุปสิ่งที่ลูกค้าอยากได้และกรอบเวลา", kind:"start",   status:"done",  owner:"ฝ่ายขาย",      est:"1 วัน" },
-    { id:"n2", title:"รวบรวมความต้องการ", detail:"แตกโจทย์เป็นรายการงานที่ทำได้จริง", kind:"process", status:"done",  owner:"PO",           est:"3 วัน" },
-    { id:"n3", title:"ออกแบบหน้าจอ",      detail:"ร่าง flow และหน้าจอหลักให้ทีมเห็นภาพเดียวกัน", kind:"process", status:"doing", owner:"ดีไซเนอร์",   est:"5 วัน" },
-    { id:"n4", title:"ออกแบบฐานข้อมูล",   detail:"กำหนดตารางและ API ที่ต้องมี", kind:"process", status:"doing", owner:"สถาปนิกระบบ", est:"4 วัน" },
-    { id:"n5", title:"รวมแบบที่ออกไว้",   detail:"ตรวจว่าหน้าจอกับหลังบ้านคุยกันรู้เรื่อง", kind:"gateway", status:"todo",  owner:"",            est:"" },
-    { id:"n6", title:"พัฒนาหน้าบ้าน",     detail:"ทำหน้าจอตามแบบที่ผ่านแล้ว", kind:"process", status:"todo",  owner:"ทีม Frontend", est:"10 วัน" },
-    { id:"n7", title:"พัฒนาหลังบ้าน",     detail:"ทำ API และงานเบื้องหลัง", kind:"process", status:"todo",  owner:"ทีม Backend",  est:"10 วัน" },
-    { id:"n8", title:"รวมโค้ดและทดสอบรวม", detail:"ต่อหน้าบ้านกับหลังบ้านเข้าด้วยกัน", kind:"gateway", status:"todo", owner:"", est:"" },
-    { id:"n9", title:"ผ่าน QA ไหม",       detail:"ทดสอบตามเคสที่เตรียมไว้ทั้งหมด", kind:"decision", status:"todo", owner:"ทีม QA", est:"3 วัน" },
-    { id:"n10",title:"แก้บั๊กที่เจอ",      detail:"ไล่แก้แล้วส่งกลับไปทดสอบใหม่", kind:"process", status:"todo", owner:"ทีมพัฒนา", est:"2 วัน" },
-    { id:"n11",title:"รายงานผลทดสอบ",     detail:"สรุปผลให้ผู้เกี่ยวข้องอนุมัติ", kind:"data",    status:"todo", owner:"ทีม QA", est:"1 วัน" },
-    { id:"n12",title:"ปล่อยขึ้นใช้งานจริง", detail:"ขึ้นระบบจริงและเฝ้าดู 24 ชั่วโมงแรก", kind:"end", status:"todo", owner:"ทีม DevOps", est:"1 วัน" },
+    { id:"n1", title:"รับโจทย์จากลูกค้า", detail:"สรุปสิ่งที่ลูกค้าอยากได้และกรอบเวลา", kind:"start",   status:"done",  owner:"ฝ่ายขาย" },
+    { id:"n2", title:"รวบรวมความต้องการ", detail:"แตกโจทย์เป็นรายการงานที่ทำได้จริง", kind:"process", status:"done",  owner:"PO" },
+    { id:"n3", title:"ออกแบบหน้าจอ",      detail:"ร่าง flow และหน้าจอหลักให้ทีมเห็นภาพเดียวกัน", kind:"process", status:"doing", owner:"ดีไซเนอร์" },
+    { id:"n4", title:"ออกแบบฐานข้อมูล",   detail:"กำหนดตารางและ API ที่ต้องมี", kind:"process", status:"doing", owner:"สถาปนิกระบบ" },
+    { id:"n5", title:"รวมแบบที่ออกไว้",   detail:"ตรวจว่าหน้าจอกับหลังบ้านคุยกันรู้เรื่อง", kind:"gateway", status:"todo",  owner:"" },
+    { id:"n6", title:"พัฒนาหน้าบ้าน",     detail:"ทำหน้าจอตามแบบที่ผ่านแล้ว", kind:"process", status:"todo",  owner:"ทีม Frontend" },
+    { id:"n7", title:"พัฒนาหลังบ้าน",     detail:"ทำ API และงานเบื้องหลัง", kind:"process", status:"todo",  owner:"ทีม Backend" },
+    { id:"n8", title:"รวมโค้ดและทดสอบรวม", detail:"ต่อหน้าบ้านกับหลังบ้านเข้าด้วยกัน", kind:"gateway", status:"todo", owner:"" },
+    { id:"n9", title:"ผ่าน QA ไหม",       detail:"ทดสอบตามเคสที่เตรียมไว้ทั้งหมด", kind:"decision", status:"todo", owner:"ทีม QA" },
+    { id:"n10",title:"แก้บั๊กที่เจอ",      detail:"ไล่แก้แล้วส่งกลับไปทดสอบใหม่", kind:"process", status:"todo", owner:"ทีมพัฒนา" },
+    { id:"n11",title:"รายงานผลทดสอบ",     detail:"สรุปผลให้ผู้เกี่ยวข้องอนุมัติ", kind:"data",    status:"todo", owner:"ทีม QA" },
+    { id:"n12",title:"ปล่อยขึ้นใช้งานจริง", detail:"ขึ้นระบบจริงและเฝ้าดู 24 ชั่วโมงแรก", kind:"end", status:"todo", owner:"ทีม DevOps" },
   ] as Array<Omit<FlowNode, "x" | "y">>).map((n) => ({ ...n, x: 0, y: 0 })),
   edges: [
     { id:"e1", from:"n1", to:"n2", label:"" },
@@ -658,7 +673,7 @@ function renderNodes(): void {
     const font = '600 12.5px "IBM Plex Sans Thai", sans-serif';
     if (inside) {
       const lines = wrap(n.title, font, w - 30, 2);
-      const hasMeta = !!(n.owner || n.est);
+      const hasMeta = !!n.owner;
       const top = -((lines.length - 1) * 15) / 2 + (hasMeta && k.shape !== "pill" ? -6 : 0);
       lines.forEach((ln, i) => {
         const t = el("text", { class: "title", x: "4", y: (top + i * 15 + 4.5).toFixed(1), "text-anchor": "middle" });
@@ -666,9 +681,8 @@ function renderNodes(): void {
         g.appendChild(t);
       });
       if (hasMeta && k.shape !== "pill") {
-        const meta = [n.owner, n.est].filter(Boolean).join(" · ");
         const t = el("text", { class: "sub", x: "4", y: (top + lines.length * 15 + 3).toFixed(1), "text-anchor": "middle" });
-        t.textContent = wrap(meta, '400 9.5px "JetBrains Mono", monospace', w - 26, 1)[0] ?? "";
+        t.textContent = wrap(n.owner, '400 9.5px "JetBrains Mono", monospace', w - 26, 1)[0] ?? "";
         g.appendChild(t);
       }
     } else {
@@ -718,12 +732,17 @@ function renderGoalLine(): void {
 
 /* ---------- node list ---------- */
 
+/** The outline: every node nested under whatever feeds it, as deep as it goes. */
 function renderList(): void {
   const ul = $("nodeList");
   ul.textContent = "";
   $("listCount").textContent = G.nodes.length ? "(" + G.nodes.length + ")" : "";
-  for (const n of G.nodes) {
-    const li = document.createElement("li");
+
+  const indeg = new Map<string, number>(G.nodes.map((n) => [n.id, 0]));
+  for (const e of G.edges) if (indeg.has(e.to)) indeg.set(e.to, (indeg.get(e.to) ?? 0) + 1);
+  const roots = G.nodes.filter((n) => (indeg.get(n.id) ?? 0) === 0);
+
+  const row = (n: FlowNode, repeat: boolean): HTMLButtonElement => {
     const b = document.createElement("button");
     b.type = "button";
     if (pickedNodes.has(n.id)) b.setAttribute("aria-current", "true");
@@ -731,18 +750,41 @@ function renderList(): void {
     sw.className = "sw";
     sw.style.background = statusColor(n.status);
     const t = document.createElement("span");
-    t.className = "t";
-    t.textContent = n.title || "(ไม่มีชื่อ)";
-    const c = document.createElement("span");
-    c.className = "n";
-    c.textContent = inEdges(n.id).length + "→" + outEdges(n.id).length;
-    b.append(sw, t, c);
+    t.className = "tt";
+    t.textContent = (repeat ? "↺ " : "") + (n.title || "(ไม่มีชื่อ)");
+    if (repeat) t.title = "วนกลับมาที่จุดเดิม";
+    const kd = document.createElement("span");
+    kd.className = "kd";
+    kd.textContent = KINDS[n.kind].label;
+    b.append(sw, t, kd);
     b.addEventListener("click", () => { select(n.id); focusNode(n.id); });
     b.addEventListener("pointerenter", () => { hoverNode = n.id; renderEdges(); renderNodes(); });
-    li.appendChild(b);
-    ul.appendChild(li);
-  }
-  // one leave on the list itself: per-button leaves go stale when the list redraws
+    return b;
+  };
+
+  const seen = new Set<string>();
+  const build = (n: FlowNode): HTMLLIElement => {
+    const li = document.createElement("li");
+    const repeat = seen.has(n.id);
+    li.appendChild(row(n, repeat));
+    if (!repeat) {
+      seen.add(n.id);
+      const kids = outEdges(n.id)
+        .map((e) => nodeById(e.to))
+        .filter((m): m is FlowNode => m !== null);
+      if (kids.length) {
+        const sub = document.createElement("ul");
+        for (const k of kids) sub.appendChild(build(k));
+        li.appendChild(sub);
+      }
+    }
+    return li;
+  };
+
+  for (const n of (roots.length ? roots : G.nodes.slice(0, 1))) ul.appendChild(build(n));
+  for (const n of G.nodes) if (!seen.has(n.id)) ul.appendChild(build(n));   // stranded in a cycle
+
+  // one leave on the list itself: per-button leaves go stale when it redraws
   ul.addEventListener("pointerleave", () => {
     if (!hoverNode) return;
     hoverNode = null;
@@ -790,8 +832,6 @@ function renderInspector(): void {
   two.appendChild(field("ชนิดของจุด", selectEl(kindOpts, n.kind, (v) => { if (isKind(v)) patch(n, { kind: v }); })));
   two.appendChild(field("ผู้รับผิดชอบ", input("text", n.owner, (v) => patch(n, { owner: v }), "เช่น ทีม QA")));
   frag.appendChild(two);
-
-  frag.appendChild(field("ใช้เวลาประมาณ", input("text", n.est, (v) => patch(n, { est: v }), "เช่น 3 วัน")));
 
   const seg = document.createElement("div");
   seg.className = "seg";
@@ -913,7 +953,7 @@ function renderInspector(): void {
 
   const row = document.createElement("div");
   row.style.cssText = "display:flex;gap:7px;flex-wrap:wrap";
-  row.appendChild(btn("เพิ่มจุดถัดไป", () => addAfter(n.id)));
+  row.appendChild(btn(CHILD_LABEL[n.kind] ?? "เพิ่มจุดถัดไป", () => addAfter(n.id)));
   row.appendChild(btn("ทำสำเนาจุด", () => duplicate(n.id)));
   const del = btn("ลบจุดนี้", () => removeNode(n.id));
   del.classList.add("danger");
@@ -1121,7 +1161,7 @@ function addLinkRow(n: FlowNode): HTMLDivElement {
 
 const FIELD_LABELS: Record<string, string> = {
   title: "เปลี่ยนชื่อ", detail: "แก้คำอธิบาย", kind: "เปลี่ยนชนิด",
-  status: "เปลี่ยนสถานะ", owner: "เปลี่ยนผู้รับผิดชอบ", est: "แก้ระยะเวลา",
+  status: "เปลี่ยนสถานะ", owner: "เปลี่ยนผู้รับผิดชอบ",
 };
 function patch(n: FlowNode, fields: Partial<FlowNode>): void {
   Object.assign(n, fields);
@@ -1175,20 +1215,24 @@ function focusNode(id: string): void {
 function addNodeAt(x: number, y: number, extra?: Partial<FlowNode>): FlowNode {
   const n: FlowNode = {
     id: uid("n"), title: "จุดใหม่", detail: "", kind: "process", status: "idea",
-    owner: "", est: "", x, y, pinned: true, ...extra,
+    owner: "", x, y, pinned: true, ...extra,
   };
   G.nodes.push(n);
   return n;
 }
+/** Add a node one step to the right of `id`, a level down when `id` is a breakdown node. */
 function addAfter(id: string): void {
   const src = nodeById(id);
   if (!src) return;
   pushUndo();
+  const kind = CHILD_KIND[src.kind];
   const sibs = outEdges(id).length;
-  const n = addNodeAt(src.x + COLW, src.y + sibs * ROWH);
+  const n = addNodeAt(src.x + COLW, src.y + sibs * ROWH, kind
+    ? { kind, title: kind === "function" ? "ฟังก์ชันใหม่" : "โมดูลใหม่" }
+    : undefined);
   G.edges.push({ id: uid("e"), from: id, to: n.id, label: "" });
-  selected = n.id;
-  commit("เพิ่มจุดถัดจาก “" + src.title + "”");
+  setPicked([n.id]);
+  commit((kind ? "เพิ่ม" + KINDS[kind].label + "ใน “" : "เพิ่มจุดถัดจาก “") + src.title + "”");
 }
 function duplicate(id: string): void {
   const src = nodeById(id);
@@ -1196,7 +1240,7 @@ function duplicate(id: string): void {
   pushUndo();
   const n = addNodeAt(src.x, src.y + ROWH, {
     title: src.title + " (สำเนา)", detail: src.detail, kind: src.kind,
-    status: src.status, owner: src.owner, est: src.est,
+    status: src.status, owner: src.owner,
   });
   selected = n.id;
   commit("ทำสำเนา “" + src.title + "”");
@@ -1736,9 +1780,11 @@ function fitStart(): void {
 
 /* ---------- AI ---------- */
 
-const OPS_SPEC = `รูปแบบ op ที่ใช้ได้ (ops เป็น array เรียงตามลำดับที่ต้องทำ):
-{"op":"add_node","id":"ตั้งไอดีใหม่สั้นๆ","title":"ชื่อจุด","detail":"จุดนี้ทำอะไร","kind":"process|decision|gateway|start|end|data","status":"idea|todo|doing|blocked|done","owner":"","est":"","after":["ไอดีจุดที่ส่งงานมาที่จุดนี้"],"label":"เงื่อนไขบนเส้น (ถ้ามี)"}
-{"op":"update_node","id":"...","title":"...","detail":"...","kind":"...","status":"...","owner":"...","est":"..."}   // ใส่เฉพาะฟิลด์ที่ต้องการแก้
+const OPS_SPEC = `ชนิดจุดมีสองกลุ่ม: กลุ่มโครงสร้าง project / module / function (ใช้ไล่ชั้น โปรเจค → โมดูล → โมดูลย่อย → ฟังก์ชัน ซ้อนลึกเท่าไรก็ได้ โดยเส้นจากพ่อไปลูกคือการบรรจุ) และกลุ่มกระบวนการ start / process / decision / gateway / data / end
+
+รูปแบบ op ที่ใช้ได้ (ops เป็น array เรียงตามลำดับที่ต้องทำ):
+{"op":"add_node","id":"ตั้งไอดีใหม่สั้นๆ","title":"ชื่อจุด","detail":"จุดนี้ทำอะไร","kind":"project|module|function|start|process|decision|gateway|data|end","status":"idea|todo|doing|blocked|done","owner":"","after":["ไอดีจุดที่ส่งงานมาที่จุดนี้"],"label":"เงื่อนไขบนเส้น (ถ้ามี)"}
+{"op":"update_node","id":"...","title":"...","detail":"...","kind":"...","status":"...","owner":"..."}   // ใส่เฉพาะฟิลด์ที่ต้องการแก้
 {"op":"delete_node","id":"..."}
 {"op":"connect","from":"...","to":"...","label":"เงื่อนไข"}
 {"op":"disconnect","from":"...","to":"..."}
@@ -1747,7 +1793,7 @@ const OPS_SPEC = `รูปแบบ op ที่ใช้ได้ (ops เป�
 function graphForAI() {
   return {
     goal: G.goal,
-    nodes: G.nodes.map((n) => ({ id: n.id, title: n.title, detail: n.detail, kind: n.kind, status: n.status, owner: n.owner, est: n.est })),
+    nodes: G.nodes.map((n) => ({ id: n.id, title: n.title, detail: n.detail, kind: n.kind, status: n.status, owner: n.owner })),
     edges: G.edges.map((e) => ({ from: e.from, to: e.to, label: e.label || "" })),
   };
 }
@@ -1872,7 +1918,6 @@ function applyOps(ops: Op[]): number {
             kind: isKind(raw.kind) ? raw.kind : "process",
             status: isStatus(raw.status) ? raw.status : "todo",
             owner: str(raw.owner, 60),
-            est: str(raw.est, 40),
             x: 0, y: 0, pinned: false,
           });
           count++;
@@ -1893,7 +1938,6 @@ function applyOps(ops: Op[]): number {
           if (isKind(raw.kind)) n.kind = raw.kind;
           if (isStatus(raw.status)) n.status = raw.status;
           if (typeof raw.owner === "string") n.owner = raw.owner.slice(0, 60);
-          if (typeof raw.est === "string") n.est = raw.est.slice(0, 40);
           count++;
           break;
         }
@@ -1961,7 +2005,7 @@ function loadInto(data: GraphInput | null, fromRemote?: boolean): void {
   G.goal = data?.goal ?? { title: "", detail: "" };
   G.nodes = Array.isArray(data?.nodes)
     ? data.nodes.map((n) => ({
-        x: 0, y: 0, pinned: false, title: "", detail: "", owner: "", est: "",
+        x: 0, y: 0, pinned: false, title: "", detail: "", owner: "",
         status: "todo" as NodeStatus, kind: "process" as NodeKind, ...n,
       }))
     : [];
@@ -1991,6 +2035,26 @@ function seedSample(): void {
   render();
   fitStart();
   addLog("ใส่ผังตัวอย่าง", "me");
+  scheduleSave();
+}
+/** Start a breakdown: one project node, ready to grow modules under it. */
+function seedProject(): void {
+  pushUndo();
+  G.goal = {
+    title: $<HTMLInputElement>("goalTitle").value || "",
+    detail: $<HTMLTextAreaElement>("goalDetail").value || "",
+  };
+  G.nodes = [];
+  G.edges = [];
+  const p = addNodeAt(0, 0, {
+    title: "โปรเจคใหม่", kind: "project", status: "idea",
+    detail: "โปรเจคนี้คืออะไร แล้วแตกเป็นโมดูลอะไรบ้าง",
+  });
+  setPicked([p.id]);
+  loaded = true;
+  render();
+  fitStart();
+  addLog("เริ่มโปรเจคใหม่", "me");
   scheduleSave();
 }
 function seedBlank(): void {
@@ -2032,6 +2096,7 @@ $("btnUndo").addEventListener("click", undo);
 $("btnRedo").addEventListener("click", redo);
 $("zIn").addEventListener("click", () => { view.k = clamp(view.k * 1.2, 0.25, 2.4); applyView(); });
 $("zOut").addEventListener("click", () => { view.k = clamp(view.k / 1.2, 0.25, 2.4); applyView(); });
+$("projectBtn").addEventListener("click", seedProject);
 $("seedBtn").addEventListener("click", seedSample);
 $("blankBtn").addEventListener("click", seedBlank);
 

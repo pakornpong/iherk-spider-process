@@ -154,6 +154,23 @@ textarea.ask-box::placeholder{color:var(--fg-3)}
 .log .txt{min-width:0;flex:1}
 .log .txt span{display:block;color:var(--fg-3);font-size:11px;margin-top:1px}
 
+/* ---------- structure tree ---------- */
+.tree,.tree ul{list-style:none;margin:0;padding:0}
+.tree ul{margin-left:9px;padding-left:10px;border-left:1px solid var(--line)}
+.tree li{margin:1px 0}
+.tree button{
+  width:100%;display:flex;align-items:center;gap:8px;text-align:left;
+  background:transparent;border:1px solid transparent;border-radius:7px;padding:6px 8px;cursor:pointer;
+}
+.tree button:hover{background:var(--bg-3);border-color:var(--line)}
+.tree button[aria-current="true"]{background:var(--bg-4);border-color:var(--cyan)}
+.tree .sw{width:8px;height:8px;border-radius:2px;flex:none}
+.tree .tt{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px}
+.tree .kd{
+  flex:none;font-family:var(--ff-dsp);font-size:9px;letter-spacing:.08em;
+  color:var(--fg-3);border:1px solid var(--line);border-radius:999px;padding:1px 6px;
+}
+
 /* ---------- node list ---------- */
 .nlist{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:4px}
 .nlist button{
@@ -351,7 +368,7 @@ hr.div{border:0;border-top:1px solid var(--line);margin:14px 0}
     <aside class="panel left" id="sidebar">
       <div class="tabs" role="tablist">
         <button class="tab" id="tab-ai" role="tab" aria-selected="true" aria-controls="pane-ai" type="button">สั่งงาน AI</button>
-        <button class="tab" id="tab-list" role="tab" aria-selected="false" aria-controls="pane-list" type="button">จุดทั้งหมด</button>
+        <button class="tab" id="tab-list" role="tab" aria-selected="false" aria-controls="pane-list" type="button">โครงสร้าง</button>
         <button class="tab" id="tab-log" role="tab" aria-selected="false" aria-controls="pane-log" type="button">บันทึก</button>
         <button class="btn icon closer" id="closeLeft" type="button" style="margin-left:auto;align-self:center" aria-label="ปิดแผง">✕</button>
       </div>
@@ -379,8 +396,8 @@ hr.div{border:0;border-top:1px solid var(--line);margin:14px 0}
         </div>
 
         <div class="pad" id="pane-list" role="tabpanel" aria-labelledby="tab-list" hidden>
-          <h2 class="sec">จุดทั้งหมด <span id="listCount" style="color:var(--fg-3)"></span></h2>
-          <ul class="nlist" id="nodeList"></ul>
+          <h2 class="sec">โครงสร้าง <span id="listCount" style="color:var(--fg-3)"></span></h2>
+          <ul class="tree" id="nodeList"></ul>
         </div>
 
         <div class="pad" id="pane-log" role="tabpanel" aria-labelledby="tab-log" hidden>
@@ -425,7 +442,8 @@ hr.div{border:0;border-top:1px solid var(--line);margin:14px 0}
           <h3 id="emptyTitle">ยังไม่มีผังในนี้</h3>
           <p id="emptyText">เริ่มจากผังตัวอย่าง แล้วลากแก้ได้เลย หรือให้ AI ร่างให้จากเป้าหมายที่คุณพิมพ์</p>
           <div class="row">
-            <button class="btn primary" id="seedBtn" type="button">ใส่ผังตัวอย่าง</button>
+            <button class="btn primary" id="projectBtn" type="button">เริ่มจากโปรเจค</button>
+            <button class="btn" id="seedBtn" type="button">ใส่ผังตัวอย่าง</button>
             <button class="btn" id="blankBtn" type="button">เริ่มจากจุดแรกจุดเดียว</button>
           </div>
         </div>
@@ -448,6 +466,9 @@ hr.div{border:0;border-top:1px solid var(--line);margin:14px 0}
 (() => {
   // src/app/main.ts
   var KINDS = {
+    project: { label: "โปรเจค", w: 216, h: 76, shape: "rect", hue: "violet" },
+    module: { label: "โมดูล", w: 192, h: 64, shape: "rect", hue: "cyan" },
+    function: { label: "ฟังก์ชัน", w: 176, h: 52, shape: "rect", hue: "mint" },
     start: { label: "เริ่ม", w: 142, h: 44, shape: "pill", hue: "mint" },
     process: { label: "งาน", w: 192, h: 66, shape: "rect", hue: "cyan" },
     decision: { label: "ตัดสินใจ", w: 112, h: 112, shape: "diamond", hue: "amber" },
@@ -466,22 +487,33 @@ hr.div{border:0;border-top:1px solid var(--line);margin:14px 0}
   var COLW = 262;
   var ROWH = 118;
   var isKind = (v) => typeof v === "string" && v in KINDS;
+  var CHILD_KIND = {
+    project: "module",
+    module: "module",
+    // a module nests into modules; switch one to ฟังก์ชัน when it is a leaf
+    function: "function"
+  };
+  var CHILD_LABEL = {
+    project: "เพิ่มโมดูลย่อย",
+    module: "เพิ่มโมดูลย่อย",
+    function: "เพิ่มฟังก์ชันย่อย"
+  };
   var isStatus = (v) => typeof v === "string" && v in STATUSES;
   var SAMPLE = {
     goal: { title: "เปิดตัวฟีเจอร์ใหม่", detail: "ตั้งแต่รับโจทย์จนปล่อยขึ้นใช้งานจริง" },
     nodes: [
-      { id: "n1", title: "รับโจทย์จากลูกค้า", detail: "สรุปสิ่งที่ลูกค้าอยากได้และกรอบเวลา", kind: "start", status: "done", owner: "ฝ่ายขาย", est: "1 วัน" },
-      { id: "n2", title: "รวบรวมความต้องการ", detail: "แตกโจทย์เป็นรายการงานที่ทำได้จริง", kind: "process", status: "done", owner: "PO", est: "3 วัน" },
-      { id: "n3", title: "ออกแบบหน้าจอ", detail: "ร่าง flow และหน้าจอหลักให้ทีมเห็นภาพเดียวกัน", kind: "process", status: "doing", owner: "ดีไซเนอร์", est: "5 วัน" },
-      { id: "n4", title: "ออกแบบฐานข้อมูล", detail: "กำหนดตารางและ API ที่ต้องมี", kind: "process", status: "doing", owner: "สถาปนิกระบบ", est: "4 วัน" },
-      { id: "n5", title: "รวมแบบที่ออกไว้", detail: "ตรวจว่าหน้าจอกับหลังบ้านคุยกันรู้เรื่อง", kind: "gateway", status: "todo", owner: "", est: "" },
-      { id: "n6", title: "พัฒนาหน้าบ้าน", detail: "ทำหน้าจอตามแบบที่ผ่านแล้ว", kind: "process", status: "todo", owner: "ทีม Frontend", est: "10 วัน" },
-      { id: "n7", title: "พัฒนาหลังบ้าน", detail: "ทำ API และงานเบื้องหลัง", kind: "process", status: "todo", owner: "ทีม Backend", est: "10 วัน" },
-      { id: "n8", title: "รวมโค้ดและทดสอบรวม", detail: "ต่อหน้าบ้านกับหลังบ้านเข้าด้วยกัน", kind: "gateway", status: "todo", owner: "", est: "" },
-      { id: "n9", title: "ผ่าน QA ไหม", detail: "ทดสอบตามเคสที่เตรียมไว้ทั้งหมด", kind: "decision", status: "todo", owner: "ทีม QA", est: "3 วัน" },
-      { id: "n10", title: "แก้บั๊กที่เจอ", detail: "ไล่แก้แล้วส่งกลับไปทดสอบใหม่", kind: "process", status: "todo", owner: "ทีมพัฒนา", est: "2 วัน" },
-      { id: "n11", title: "รายงานผลทดสอบ", detail: "สรุปผลให้ผู้เกี่ยวข้องอนุมัติ", kind: "data", status: "todo", owner: "ทีม QA", est: "1 วัน" },
-      { id: "n12", title: "ปล่อยขึ้นใช้งานจริง", detail: "ขึ้นระบบจริงและเฝ้าดู 24 ชั่วโมงแรก", kind: "end", status: "todo", owner: "ทีม DevOps", est: "1 วัน" }
+      { id: "n1", title: "รับโจทย์จากลูกค้า", detail: "สรุปสิ่งที่ลูกค้าอยากได้และกรอบเวลา", kind: "start", status: "done", owner: "ฝ่ายขาย" },
+      { id: "n2", title: "รวบรวมความต้องการ", detail: "แตกโจทย์เป็นรายการงานที่ทำได้จริง", kind: "process", status: "done", owner: "PO" },
+      { id: "n3", title: "ออกแบบหน้าจอ", detail: "ร่าง flow และหน้าจอหลักให้ทีมเห็นภาพเดียวกัน", kind: "process", status: "doing", owner: "ดีไซเนอร์" },
+      { id: "n4", title: "ออกแบบฐานข้อมูล", detail: "กำหนดตารางและ API ที่ต้องมี", kind: "process", status: "doing", owner: "สถาปนิกระบบ" },
+      { id: "n5", title: "รวมแบบที่ออกไว้", detail: "ตรวจว่าหน้าจอกับหลังบ้านคุยกันรู้เรื่อง", kind: "gateway", status: "todo", owner: "" },
+      { id: "n6", title: "พัฒนาหน้าบ้าน", detail: "ทำหน้าจอตามแบบที่ผ่านแล้ว", kind: "process", status: "todo", owner: "ทีม Frontend" },
+      { id: "n7", title: "พัฒนาหลังบ้าน", detail: "ทำ API และงานเบื้องหลัง", kind: "process", status: "todo", owner: "ทีม Backend" },
+      { id: "n8", title: "รวมโค้ดและทดสอบรวม", detail: "ต่อหน้าบ้านกับหลังบ้านเข้าด้วยกัน", kind: "gateway", status: "todo", owner: "" },
+      { id: "n9", title: "ผ่าน QA ไหม", detail: "ทดสอบตามเคสที่เตรียมไว้ทั้งหมด", kind: "decision", status: "todo", owner: "ทีม QA" },
+      { id: "n10", title: "แก้บั๊กที่เจอ", detail: "ไล่แก้แล้วส่งกลับไปทดสอบใหม่", kind: "process", status: "todo", owner: "ทีมพัฒนา" },
+      { id: "n11", title: "รายงานผลทดสอบ", detail: "สรุปผลให้ผู้เกี่ยวข้องอนุมัติ", kind: "data", status: "todo", owner: "ทีม QA" },
+      { id: "n12", title: "ปล่อยขึ้นใช้งานจริง", detail: "ขึ้นระบบจริงและเฝ้าดู 24 ชั่วโมงแรก", kind: "end", status: "todo", owner: "ทีม DevOps" }
     ].map((n) => ({ ...n, x: 0, y: 0 })),
     edges: [
       { id: "e1", from: "n1", to: "n2", label: "" },
@@ -1058,7 +1090,7 @@ hr.div{border:0;border-top:1px solid var(--line);margin:14px 0}
       const font = '600 12.5px "IBM Plex Sans Thai", sans-serif';
       if (inside) {
         const lines = wrap(n.title, font, w - 30, 2);
-        const hasMeta = !!(n.owner || n.est);
+        const hasMeta = !!n.owner;
         const top = -((lines.length - 1) * 15) / 2 + (hasMeta && k.shape !== "pill" ? -6 : 0);
         lines.forEach((ln, i) => {
           const t = el("text", { class: "title", x: "4", y: (top + i * 15 + 4.5).toFixed(1), "text-anchor": "middle" });
@@ -1066,9 +1098,8 @@ hr.div{border:0;border-top:1px solid var(--line);margin:14px 0}
           g.appendChild(t);
         });
         if (hasMeta && k.shape !== "pill") {
-          const meta = [n.owner, n.est].filter(Boolean).join(" · ");
           const t = el("text", { class: "sub", x: "4", y: (top + lines.length * 15 + 3).toFixed(1), "text-anchor": "middle" });
-          t.textContent = wrap(meta, '400 9.5px "JetBrains Mono", monospace', w - 26, 1)[0] ?? "";
+          t.textContent = wrap(n.owner, '400 9.5px "JetBrains Mono", monospace', w - 26, 1)[0] ?? "";
           g.appendChild(t);
         }
       } else {
@@ -1117,8 +1148,10 @@ hr.div{border:0;border-top:1px solid var(--line);margin:14px 0}
     const ul = $("nodeList");
     ul.textContent = "";
     $("listCount").textContent = G.nodes.length ? "(" + G.nodes.length + ")" : "";
-    for (const n of G.nodes) {
-      const li = document.createElement("li");
+    const indeg = new Map(G.nodes.map((n) => [n.id, 0]));
+    for (const e of G.edges) if (indeg.has(e.to)) indeg.set(e.to, (indeg.get(e.to) ?? 0) + 1);
+    const roots = G.nodes.filter((n) => (indeg.get(n.id) ?? 0) === 0);
+    const row = (n, repeat) => {
       const b = document.createElement("button");
       b.type = "button";
       if (pickedNodes.has(n.id)) b.setAttribute("aria-current", "true");
@@ -1126,12 +1159,13 @@ hr.div{border:0;border-top:1px solid var(--line);margin:14px 0}
       sw.className = "sw";
       sw.style.background = statusColor(n.status);
       const t = document.createElement("span");
-      t.className = "t";
-      t.textContent = n.title || "(ไม่มีชื่อ)";
-      const c = document.createElement("span");
-      c.className = "n";
-      c.textContent = inEdges(n.id).length + "→" + outEdges(n.id).length;
-      b.append(sw, t, c);
+      t.className = "tt";
+      t.textContent = (repeat ? "↺ " : "") + (n.title || "(ไม่มีชื่อ)");
+      if (repeat) t.title = "วนกลับมาที่จุดเดิม";
+      const kd = document.createElement("span");
+      kd.className = "kd";
+      kd.textContent = KINDS[n.kind].label;
+      b.append(sw, t, kd);
       b.addEventListener("click", () => {
         select(n.id);
         focusNode(n.id);
@@ -1141,9 +1175,26 @@ hr.div{border:0;border-top:1px solid var(--line);margin:14px 0}
         renderEdges();
         renderNodes();
       });
-      li.appendChild(b);
-      ul.appendChild(li);
-    }
+      return b;
+    };
+    const seen = /* @__PURE__ */ new Set();
+    const build = (n) => {
+      const li = document.createElement("li");
+      const repeat = seen.has(n.id);
+      li.appendChild(row(n, repeat));
+      if (!repeat) {
+        seen.add(n.id);
+        const kids = outEdges(n.id).map((e) => nodeById(e.to)).filter((m) => m !== null);
+        if (kids.length) {
+          const sub = document.createElement("ul");
+          for (const k of kids) sub.appendChild(build(k));
+          li.appendChild(sub);
+        }
+      }
+      return li;
+    };
+    for (const n of roots.length ? roots : G.nodes.slice(0, 1)) ul.appendChild(build(n));
+    for (const n of G.nodes) if (!seen.has(n.id)) ul.appendChild(build(n));
     ul.addEventListener("pointerleave", () => {
       if (!hoverNode) return;
       hoverNode = null;
@@ -1191,7 +1242,6 @@ hr.div{border:0;border-top:1px solid var(--line);margin:14px 0}
     })));
     two.appendChild(field("ผู้รับผิดชอบ", input("text", n.owner, (v) => patch(n, { owner: v }), "เช่น ทีม QA")));
     frag.appendChild(two);
-    frag.appendChild(field("ใช้เวลาประมาณ", input("text", n.est, (v) => patch(n, { est: v }), "เช่น 3 วัน")));
     const seg = document.createElement("div");
     seg.className = "seg";
     for (const key of Object.keys(STATUSES)) {
@@ -1316,7 +1366,7 @@ hr.div{border:0;border-top:1px solid var(--line);margin:14px 0}
     frag.appendChild(hr2);
     const row = document.createElement("div");
     row.style.cssText = "display:flex;gap:7px;flex-wrap:wrap";
-    row.appendChild(btn("เพิ่มจุดถัดไป", () => addAfter(n.id)));
+    row.appendChild(btn(CHILD_LABEL[n.kind] ?? "เพิ่มจุดถัดไป", () => addAfter(n.id)));
     row.appendChild(btn("ทำสำเนาจุด", () => duplicate(n.id)));
     const del = btn("ลบจุดนี้", () => removeNode(n.id));
     del.classList.add("danger");
@@ -1536,8 +1586,7 @@ hr.div{border:0;border-top:1px solid var(--line);margin:14px 0}
     detail: "แก้คำอธิบาย",
     kind: "เปลี่ยนชนิด",
     status: "เปลี่ยนสถานะ",
-    owner: "เปลี่ยนผู้รับผิดชอบ",
-    est: "แก้ระยะเวลา"
+    owner: "เปลี่ยนผู้รับผิดชอบ"
   };
   function patch(n, fields) {
     Object.assign(n, fields);
@@ -1597,7 +1646,6 @@ hr.div{border:0;border-top:1px solid var(--line);margin:14px 0}
       kind: "process",
       status: "idea",
       owner: "",
-      est: "",
       x,
       y,
       pinned: true,
@@ -1610,11 +1658,12 @@ hr.div{border:0;border-top:1px solid var(--line);margin:14px 0}
     const src = nodeById(id);
     if (!src) return;
     pushUndo();
+    const kind = CHILD_KIND[src.kind];
     const sibs = outEdges(id).length;
-    const n = addNodeAt(src.x + COLW, src.y + sibs * ROWH);
+    const n = addNodeAt(src.x + COLW, src.y + sibs * ROWH, kind ? { kind, title: kind === "function" ? "ฟังก์ชันใหม่" : "โมดูลใหม่" } : void 0);
     G.edges.push({ id: uid("e"), from: id, to: n.id, label: "" });
-    selected = n.id;
-    commit("เพิ่มจุดถัดจาก “" + src.title + "”");
+    setPicked([n.id]);
+    commit((kind ? "เพิ่ม" + KINDS[kind].label + "ใน “" : "เพิ่มจุดถัดจาก “") + src.title + "”");
   }
   function duplicate(id) {
     const src = nodeById(id);
@@ -1625,8 +1674,7 @@ hr.div{border:0;border-top:1px solid var(--line);margin:14px 0}
       detail: src.detail,
       kind: src.kind,
       status: src.status,
-      owner: src.owner,
-      est: src.est
+      owner: src.owner
     });
     selected = n.id;
     commit("ทำสำเนา “" + src.title + "”");
@@ -2163,9 +2211,11 @@ hr.div{border:0;border-top:1px solid var(--line);margin:14px 0}
     view.y = r.height / 2 - (b.y0 + b.y1) / 2 * k;
     applyView();
   }
-  var OPS_SPEC = `รูปแบบ op ที่ใช้ได้ (ops เป็น array เรียงตามลำดับที่ต้องทำ):
-{"op":"add_node","id":"ตั้งไอดีใหม่สั้นๆ","title":"ชื่อจุด","detail":"จุดนี้ทำอะไร","kind":"process|decision|gateway|start|end|data","status":"idea|todo|doing|blocked|done","owner":"","est":"","after":["ไอดีจุดที่ส่งงานมาที่จุดนี้"],"label":"เงื่อนไขบนเส้น (ถ้ามี)"}
-{"op":"update_node","id":"...","title":"...","detail":"...","kind":"...","status":"...","owner":"...","est":"..."}   // ใส่เฉพาะฟิลด์ที่ต้องการแก้
+  var OPS_SPEC = `ชนิดจุดมีสองกลุ่ม: กลุ่มโครงสร้าง project / module / function (ใช้ไล่ชั้น โปรเจค → โมดูล → โมดูลย่อย → ฟังก์ชัน ซ้อนลึกเท่าไรก็ได้ โดยเส้นจากพ่อไปลูกคือการบรรจุ) และกลุ่มกระบวนการ start / process / decision / gateway / data / end
+
+รูปแบบ op ที่ใช้ได้ (ops เป็น array เรียงตามลำดับที่ต้องทำ):
+{"op":"add_node","id":"ตั้งไอดีใหม่สั้นๆ","title":"ชื่อจุด","detail":"จุดนี้ทำอะไร","kind":"project|module|function|start|process|decision|gateway|data|end","status":"idea|todo|doing|blocked|done","owner":"","after":["ไอดีจุดที่ส่งงานมาที่จุดนี้"],"label":"เงื่อนไขบนเส้น (ถ้ามี)"}
+{"op":"update_node","id":"...","title":"...","detail":"...","kind":"...","status":"...","owner":"..."}   // ใส่เฉพาะฟิลด์ที่ต้องการแก้
 {"op":"delete_node","id":"..."}
 {"op":"connect","from":"...","to":"...","label":"เงื่อนไข"}
 {"op":"disconnect","from":"...","to":"..."}
@@ -2173,7 +2223,7 @@ hr.div{border:0;border-top:1px solid var(--line);margin:14px 0}
   function graphForAI() {
     return {
       goal: G.goal,
-      nodes: G.nodes.map((n) => ({ id: n.id, title: n.title, detail: n.detail, kind: n.kind, status: n.status, owner: n.owner, est: n.est })),
+      nodes: G.nodes.map((n) => ({ id: n.id, title: n.title, detail: n.detail, kind: n.kind, status: n.status, owner: n.owner })),
       edges: G.edges.map((e) => ({ from: e.from, to: e.to, label: e.label || "" }))
     };
   }
@@ -2287,7 +2337,6 @@ ${OPS_SPEC}`;
               kind: isKind(raw.kind) ? raw.kind : "process",
               status: isStatus(raw.status) ? raw.status : "todo",
               owner: str(raw.owner, 60),
-              est: str(raw.est, 40),
               x: 0,
               y: 0,
               pinned: false
@@ -2310,7 +2359,6 @@ ${OPS_SPEC}`;
             if (isKind(raw.kind)) n.kind = raw.kind;
             if (isStatus(raw.status)) n.status = raw.status;
             if (typeof raw.owner === "string") n.owner = raw.owner.slice(0, 60);
-            if (typeof raw.est === "string") n.est = raw.est.slice(0, 40);
             count++;
             break;
           }
@@ -2382,7 +2430,6 @@ ${OPS_SPEC}`;
       title: "",
       detail: "",
       owner: "",
-      est: "",
       status: "todo",
       kind: "process",
       ...n
@@ -2410,6 +2457,27 @@ ${OPS_SPEC}`;
     render();
     fitStart();
     addLog("ใส่ผังตัวอย่าง", "me");
+    scheduleSave();
+  }
+  function seedProject() {
+    pushUndo();
+    G.goal = {
+      title: $("goalTitle").value || "",
+      detail: $("goalDetail").value || ""
+    };
+    G.nodes = [];
+    G.edges = [];
+    const p = addNodeAt(0, 0, {
+      title: "โปรเจคใหม่",
+      kind: "project",
+      status: "idea",
+      detail: "โปรเจคนี้คืออะไร แล้วแตกเป็นโมดูลอะไรบ้าง"
+    });
+    setPicked([p.id]);
+    loaded = true;
+    render();
+    fitStart();
+    addLog("เริ่มโปรเจคใหม่", "me");
     scheduleSave();
   }
   function seedBlank() {
@@ -2454,6 +2522,7 @@ ${OPS_SPEC}`;
     view.k = clamp(view.k / 1.2, 0.25, 2.4);
     applyView();
   });
+  $("projectBtn").addEventListener("click", seedProject);
   $("seedBtn").addEventListener("click", seedSample);
   $("blankBtn").addEventListener("click", seedBlank);
   $("goalTitle").addEventListener("change", (e) => {
