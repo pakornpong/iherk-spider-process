@@ -81,6 +81,22 @@ claude -p "<prompt>" --output-format json --disallowed-tools "Bash Edit Write ..
 | `SPIDER_MODEL` | ว่าง | ส่งต่อให้ `--model` ถ้าเว้นไว้จะใช้ค่าเริ่มต้นของ CLI |
 | `SPIDER_AI_TIMEOUT_MS` | `240000` | รอ CLI นานสุดกี่มิลลิวินาที |
 
+## ให้ AI ตัวอื่นใช้ผัง (skill)
+
+`skills/spider-process/` เป็น skill ที่สอน AI agent ตัวอื่นให้อ่านและแก้ผังผ่าน API ของเซิร์ฟเวอร์นี้
+ข้างในมี `SKILL.md` (วิธีทำงาน โมเดลข้อมูล รูปแบบ op และแนวทางวาดผังที่ดี) กับ
+`scripts/spider.mjs` ซึ่งเป็น CLI ที่ใช้กติกาเดียวกับหน้าเว็บ (`applyOps`) และกันไม่ให้บันทึกทับงานที่คนอื่นเพิ่งบันทึก
+
+```bash
+node skills/spider-process/scripts/spider.mjs help
+```
+
+ติดตั้งให้ Claude Code ทุกโปรเจคบนเครื่องเห็น skill นี้ด้วย symlink:
+
+```bash
+ln -s "$PWD/skills/spider-process" ~/.claude/skills/spider-process
+```
+
 ## ฐานข้อมูล
 
 ใส่ `DATABASE_URL` ใน `.env` แล้วทุกโปรเจคจะถูกเก็บใน PostgreSQL ตารางเดียวชื่อ `boards`
