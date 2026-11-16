@@ -930,8 +930,8 @@ function renderNodes(): void {
 
     // out port
     const port = el("g", { class: "port" });
-    port.appendChild(el("circle", { cx: w / 2 + 10, cy: 0, r: 7, fill: "var(--bg-2)", stroke: "var(--cyan)", "stroke-width": "1.5" }));
-    port.appendChild(el("path", { d: `M ${w / 2 + 6.5} 0 h 7 M ${w / 2 + 10} -3.5 v 7`, stroke: "var(--cyan)", "stroke-width": "1.5" }));
+    port.appendChild(el("circle", { cx: w / 2 + 10, cy: 0, r: 7, fill: "var(--bg-2)", stroke: "var(--accent)", "stroke-width": "1.5" }));
+    port.appendChild(el("path", { d: `M ${w / 2 + 6.5} 0 h 7 M ${w / 2 + 10} -3.5 v 7`, stroke: "var(--accent)", "stroke-width": "1.5" }));
     port.addEventListener("pointerdown", (ev: PointerEvent) => startLink(ev, n));
     g.appendChild(port);
 
@@ -2008,10 +2008,10 @@ function drawTempLink(): void {
   const toSide: Side = link.cx >= link.x ? "left" : "right";
   const pts = routeSides({ x: link.x, y: link.y }, "right", { x: link.cx, y: link.cy }, toSide, 20);
   gTemp.appendChild(el("path", {
-    d: roundedPath(pts, 13), fill: "none", stroke: "var(--cyan)",
+    d: roundedPath(pts, 13), fill: "none", stroke: "var(--accent)",
     "stroke-width": "2", "stroke-dasharray": "5 5", "marker-end": "url(#arw-cyan)",
   }));
-  gTemp.appendChild(el("circle", { cx: link.cx, cy: link.cy, r: 4, fill: "var(--cyan)" }));
+  gTemp.appendChild(el("circle", { cx: link.cx, cy: link.cy, r: 4, fill: "var(--accent)" }));
 }
 
 /**
@@ -2397,6 +2397,42 @@ function seedBlank(): void {
   addLog("เริ่มผังใหม่", "me");
   scheduleSave();
 }
+
+/* ---------- theme: system → light → dark ---------- */
+
+// The <head> of index.html applies a saved choice before first paint; this
+// only drives the button. "system" means no data-theme, so the CSS media
+// query decides.
+type ThemePref = "system" | "light" | "dark";
+const THEME_KEY = "spider-theme";
+const THEME_NEXT: Record<ThemePref, ThemePref> = { system: "light", light: "dark", dark: "system" };
+const THEME_LABEL: Record<ThemePref, string> = { system: "ตามระบบ", light: "สว่าง", dark: "มืด" };
+const THEME_ICON: Record<ThemePref, string> = {
+  system: '<circle cx="8" cy="8" r="5.5"/><path d="M8 2.5a5.5 5.5 0 0 1 0 11Z" fill="currentColor" stroke="none"/>',
+  light: '<circle cx="8" cy="8" r="2.8"/><path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M3.4 12.6l1.1-1.1M11.5 4.5l1.1-1.1"/>',
+  dark: '<path d="M13.2 9.9A5.6 5.6 0 0 1 6.1 2.8a5.6 5.6 0 1 0 7.1 7.1Z"/>',
+};
+
+function themePref(): ThemePref {
+  const t = document.documentElement.dataset["theme"];
+  return t === "light" || t === "dark" ? t : "system";
+}
+function applyTheme(pref: ThemePref): void {
+  const root = document.documentElement;
+  if (pref === "system") delete root.dataset["theme"];
+  else root.dataset["theme"] = pref;
+  try {
+    if (pref === "system") localStorage.removeItem(THEME_KEY);
+    else localStorage.setItem(THEME_KEY, pref);
+  } catch { /* private window: the choice just lasts until reload */ }
+  const b = $<HTMLButtonElement>("btnTheme");
+  const next = THEME_NEXT[pref];
+  b.innerHTML = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">${THEME_ICON[pref]}</svg>`;
+  b.title = `ธีม: ${THEME_LABEL[pref]} — กดเพื่อเปลี่ยนเป็น${THEME_LABEL[next]}`;
+  b.setAttribute("aria-label", b.title);
+}
+$("btnTheme").addEventListener("click", () => applyTheme(THEME_NEXT[themePref()]));
+applyTheme(themePref());
 
 /* ---------- wiring ---------- */
 
