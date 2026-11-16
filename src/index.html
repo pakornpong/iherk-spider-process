@@ -333,6 +333,9 @@ hr.div{border:0;border-top:1px solid var(--line);margin:14px 0}
   }
   .panel.right[hidden]{display:none!important}
   .panel .closer{display:inline-flex}
+  /* left panel closed with ✕: give its column back to the canvas, and offer a way to reopen it */
+  .shell:has(> .panel.left[hidden]){grid-template-columns:minmax(0,1fr)}
+  #app:has(.panel.left[hidden]) #btnLeft{display:inline-flex}
 }
 @media (max-width:860px){
   .shell{grid-template-columns:minmax(0,1fr)}
