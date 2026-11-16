@@ -11,8 +11,14 @@ npm install
 ```
 
 ```bash
+cp .env.example .env
+```
+
+```bash
 npm run dev
 ```
+
+`.env` ไม่จำเป็นต้องมีก็รันได้ ถ้าไม่มีจะเก็บข้อมูลเป็นไฟล์ JSON แทนฐานข้อมูล
 
 เปิด <http://localhost:4300> — พอร์ตนี้จองไว้ในทะเบียนของ `iherk-hub` แล้ว (`content/ports.json`)
 
@@ -27,12 +33,15 @@ npm run dev
 
 ```
 src/shared/types.ts   โมเดลข้อมูลกลาง — เซิร์ฟเวอร์กับหน้าเว็บใช้ type ชุดเดียวกัน
-src/server.ts         เสิร์ฟไฟล์ + /api/ai + /api/graph
+src/server.ts         เสิร์ฟไฟล์ + /api/ai + /api/graph + /api/boards
+src/db.ts             ชั้นเก็บข้อมูล: PostgreSQL หรือไฟล์ JSON หลังหน้าตาเดียวกัน
 src/app/main.ts       ตัวแอปทั้งหมด (canvas, inspector, undo, ที่เก็บข้อมูล)
 src/index.html        เทมเพลต — markup กับ CSS พร้อมช่อง <!--APP_SCRIPT-->
 build.ts              bundle main.ts ด้วย esbuild แล้ว inline กลับเข้าเทมเพลต
 public/index.html     ผลลัพธ์จาก build (ไฟล์เดียวจบ ไม่ต้องแก้มือ)
-data/graph.json       ผังที่บันทึกไว้ สร้างอัตโนมัติเมื่อแก้ครั้งแรก
+data/boards/<id>.json หนึ่งไฟล์ต่อหนึ่งโปรเจค สลับกันได้จากตัวเลือกบนแถบเครื่องมือ
+data/graph.json       ผังเดิมสมัยยังมีผังเดียว ถูกย้ายเข้า data/boards/ อัตโนมัติ
+                      ตอนเปิดเซิร์ฟเวอร์ครั้งแรก และเก็บไว้เป็นสำรองเฉย ๆ
 ```
 
 **เซิร์ฟเวอร์ไม่ต้อง build** — Node 22.6+ ตัด type ออกให้เอง `node src/server.ts` รันได้เลย
@@ -72,12 +81,31 @@ claude -p "<prompt>" --output-format json --disallowed-tools "Bash Edit Write ..
 | `SPIDER_MODEL` | ว่าง | ส่งต่อให้ `--model` ถ้าเว้นไว้จะใช้ค่าเริ่มต้นของ CLI |
 | `SPIDER_AI_TIMEOUT_MS` | `240000` | รอ CLI นานสุดกี่มิลลิวินาที |
 
+## ฐานข้อมูล
+
+ใส่ `DATABASE_URL` ใน `.env` แล้วทุกโปรเจคจะถูกเก็บใน PostgreSQL ตารางเดียวชื่อ `boards`
+โดยตัวผังเก็บเป็น `jsonb` ทั้งก้อน ซึ่งเหมาะกับการบันทึกทั้งผังในครั้งเดียวแบบที่แอปนี้ทำ
+
+```sql
+create table boards (
+  id text primary key, name text not null,
+  data jsonb not null,          -- { goal, nodes, edges, activity }
+  updated_at timestamptz not null default now()
+);
+```
+
+ตารางถูกสร้างให้เองตอนต่อครั้งแรก และถ้าฐานข้อมูลยังว่าง โปรเจคที่มีอยู่ใน `data/boards/`
+จะถูกนำเข้าให้อัตโนมัติ ไฟล์เดิมไม่ถูกลบ เก็บไว้เป็นสำรอง
+
+ถ้าไม่ใส่ `DATABASE_URL` หรือต่อฐานข้อมูลไม่ได้ เซิร์ฟเวอร์จะเตือนแล้วใช้ไฟล์ JSON ต่อ
+ไม่ล้มทั้งแอป
+
 ## เก็บผังไว้ที่ไหน
 
 หน้าเว็บเช็ค `GET /api/health` ตอนเปิด แล้วเลือกที่เก็บเอง
 
-- **มีเซิร์ฟเวอร์** — อ่าน/เขียน `data/graph.json` ผ่าน `/api/graph` และ poll ทุก 3 วินาที
-  ทุกเบราว์เซอร์ที่เปิดเซิร์ฟเวอร์ตัวเดียวกันจึงเห็นผังเดียวกัน
+- **มีเซิร์ฟเวอร์** — อ่าน/เขียนผ่าน `/api/graph` (ปลายทางเป็น Postgres หรือไฟล์) และ poll
+  ทุก 3 วินาที ทุกเบราว์เซอร์ที่เปิดเซิร์ฟเวอร์ตัวเดียวกันจึงเห็นผังเดียวกัน
 - **เปิดเป็น artifact บน claude.ai** — ใช้ capability `db` ของ artifact และสั่ง AI ผ่าน `sample`
   แทน CLI
 - **เปิดไฟล์ตรง ๆ ด้วย `file://`** — เก็บลง localStorage ของเบราว์เซอร์นั้น

@@ -81,6 +81,13 @@ button,input,select,textarea{font:inherit;color:inherit}
 .btn.icon{padding:6px 8px}
 .btn svg{width:14px;height:14px;flex:none}
 
+.boardsel{
+  background:var(--bg-3);border:1px solid var(--line);color:var(--fg);
+  border-radius:8px;padding:6px 8px;font-size:12.5px;font-weight:600;
+  max-width:190px;cursor:pointer;
+}
+.boardsel:hover{border-color:var(--fg-3)}
+
 .pill{
   display:inline-flex;align-items:center;gap:6px;font-size:11.5px;color:var(--fg-3);
   border:1px solid var(--line);border-radius:999px;padding:4px 10px;white-space:nowrap;
@@ -203,6 +210,11 @@ textarea.ask-box::placeholder{color:var(--fg-3)}
 .anchor-h:hover{fill:var(--cyan)}
 .anchor-h.ghost{opacity:.6}
 .anchor-grip{fill:transparent;cursor:grab}
+.edge-cut circle{fill:var(--bg-2);stroke:var(--rose);stroke-width:1.6;vector-effect:non-scaling-stroke;cursor:pointer}
+.edge-cut path{stroke:var(--rose);stroke-width:1.6;vector-effect:non-scaling-stroke;pointer-events:none}
+.edge-cut:hover circle{fill:var(--rose)}
+.edge-cut:hover path{stroke:var(--bg)}
+
 .marquee{fill:color-mix(in srgb,var(--cyan) 12%,transparent);stroke:var(--cyan);stroke-width:1.5;vector-effect:non-scaling-stroke;stroke-dasharray:5 4}
 .edge.sel .edge-hit{cursor:pointer}
 .edge.hot .edge-flow{opacity:.9;animation:dash 1.1s linear infinite}
@@ -222,6 +234,20 @@ textarea.ask-box::placeholder{color:var(--fg-3)}
 .node:hover .port,.node.sel .port{opacity:1}
 .node .ring{fill:none;stroke:var(--cyan);stroke-width:1.5;opacity:0}
 .node.sel .ring{opacity:1}
+
+.crumbs{
+  position:absolute;top:12px;left:14px;display:flex;align-items:center;gap:2px;flex-wrap:wrap;
+  max-width:calc(100% - 28px);background:var(--bg-2);border:1px solid var(--line);
+  border-radius:9px;padding:5px 7px;box-shadow:var(--shadow);
+}
+.crumbs .crumb{
+  background:none;border:0;border-radius:6px;padding:3px 7px;cursor:pointer;
+  color:var(--fg-2);font-size:12px;font-weight:600;max-width:170px;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+.crumbs .crumb:hover:not(:disabled){background:var(--bg-4);color:var(--fg)}
+.crumbs .crumb:disabled{color:var(--fg);cursor:default}
+.crumbs .sep{color:var(--fg-3);font-size:11px}
 
 .zoomBar{
   position:absolute;left:14px;bottom:calc(14px + env(safe-area-inset-bottom,0px));
@@ -340,7 +366,15 @@ hr.div{border:0;border-top:1px solid var(--line);margin:14px 0}
       </div>
     </div>
     <div class="tools">
+      <select class="boardsel" id="boardPick" title="สลับโปรเจค" hidden></select>
+      <button class="btn icon" id="btnNewBoard" type="button" title="โปรเจคใหม่" hidden>
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M1.5 12.5v-8a1 1 0 0 1 1-1h3l1.5 2h6a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-10a1 1 0 0 1-1-1Z"/><path d="M8 7.5v4M6 9.5h4"/></svg>
+      </button>
       <button class="btn only-narrow" id="btnLeft" type="button">แผง AI</button>
+      <button class="btn" id="btnProject" type="button" title="เริ่มโปรเจคใหม่ในผังนี้">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="1.5" y="3.5" width="13" height="10" rx="2"/><path d="M1.5 6.5h13M5 3.5V2"/></svg>
+        <span class="wide">เพิ่มโปรเจค</span>
+      </button>
       <button class="btn" id="btnAdd" type="button" title="เพิ่มจุดใหม่">
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M8 3v10M3 8h10"/></svg>
         <span class="wide">เพิ่มจุด</span>
@@ -396,8 +430,15 @@ hr.div{border:0;border-top:1px solid var(--line);margin:14px 0}
         </div>
 
         <div class="pad" id="pane-list" role="tabpanel" aria-labelledby="tab-list" hidden>
+          <div class="field" id="boardNameField" hidden>
+            <label for="boardName">ชื่อโปรเจค</label>
+            <input id="boardName" type="text" placeholder="เช่น ระบบจ่ายเงิน">
+          </div>
           <h2 class="sec">โครงสร้าง <span id="listCount" style="color:var(--fg-3)"></span></h2>
           <ul class="tree" id="nodeList"></ul>
+          <div id="boardActions" style="margin-top:14px" hidden>
+            <button class="btn danger" id="btnDeleteBoard" type="button">ลบโปรเจคนี้</button>
+          </div>
         </div>
 
         <div class="pad" id="pane-log" role="tabpanel" aria-labelledby="tab-log" hidden>
@@ -411,6 +452,7 @@ hr.div{border:0;border-top:1px solid var(--line);margin:14px 0}
     <!-- CANVAS -->
     <section class="stageWrap" id="stageWrap">
       <svg id="stage" aria-label="ผังกระบวนการทำงาน"></svg>
+      <nav class="crumbs" id="crumbs" hidden aria-label="ตำแหน่งที่เปิดอยู่"></nav>
 
       <div class="zoomBar">
         <button class="btn icon" id="zOut" type="button" aria-label="ซูมออก">

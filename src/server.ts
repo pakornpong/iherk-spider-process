@@ -11,18 +11,22 @@
 
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { spawn } from "node:child_process";
-import { readFile, writeFile, rename, mkdir } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, join, normalize, extname, resolve as resolvePath } from "node:path";
 
+import { boardsOnDisk, fileStore, postgresStore, type Store } from "./db.ts";
 import type {
-  AiRequest, AiResponse, ApiError, ClaudeCliEnvelope, HealthResponse, StoredGraph,
+  AiRequest, AiResponse, ApiError, BoardMeta, ClaudeCliEnvelope, HealthResponse, StoredGraph,
 } from "./shared/types.ts";
+
+// .env sits next to package.json; without one everything falls back to defaults
+try { process.loadEnvFile(); } catch { /* no .env, that is fine */ }
 
 const ROOT = resolvePath(dirname(fileURLToPath(import.meta.url)), "..");
 const PUBLIC = join(ROOT, "public");
 const DATA = join(ROOT, "data");
-const GRAPH_FILE = join(DATA, "graph.json");
+const DATABASE_URL = process.env.DATABASE_URL || "";
 
 const PORT = Number(process.env.SPIDER_PORT || 4300);
 const HOST = process.env.SPIDER_HOST || "127.0.0.1";
@@ -213,18 +217,43 @@ ${OPS_SPEC}`;
 
 /* ---------------- graph file ---------------- */
 
-async function readGraph(): Promise<StoredGraph | null> {
-  try {
-    return JSON.parse(await readFile(GRAPH_FILE, "utf8")) as StoredGraph;
-  } catch {
-    return null;
-  }
+const EMPTY: Omit<StoredGraph, "name" | "savedAt"> = {
+  goal: { title: "", detail: "" }, nodes: [], edges: [], activity: [],
+};
+const newId = (): string => "b" + Math.random().toString(36).slice(2, 8) + Date.now().toString(36).slice(-4);
+/** Ids come back from the browser, so never let one reach the filesystem raw. */
+const okId = (id: string): boolean => /^[A-Za-z0-9_-]{1,40}$/.test(id);
+
+/** Set at startup: PostgreSQL when DATABASE_URL is given, otherwise JSON files. */
+let store: Store;
+
+const readBoard = async (id: string): Promise<StoredGraph | null> =>
+  okId(id) ? store.read(id) : null;
+const writeBoard = (id: string, b: StoredGraph): Promise<void> => store.write(id, b);
+const listBoards = (): Promise<BoardMeta[]> => store.list();
+
+/**
+ * A fresh database starts with whatever is already in data/ — the per-project
+ * files, or the single map from before projects existed. The files are left
+ * alone, so they stay as a backup.
+ */
+async function seedFromDisk(): Promise<void> {
+  if (store.kind !== "postgres") return;
+  if ((await listBoards()).length) return;
+  const found = await boardsOnDisk(DATA);
+  for (const { id, board } of found) await writeBoard(id, board);
+  if (found.length) console.log(`  นำเข้า       ${found.length} โปรเจคจาก data/ เข้าฐานข้อมูล (ไฟล์เดิมยังอยู่)`);
 }
-async function writeGraph(obj: StoredGraph): Promise<void> {
-  await mkdir(DATA, { recursive: true });
-  const tmp = GRAPH_FILE + ".tmp";
-  await writeFile(tmp, JSON.stringify(obj, null, 2), "utf8");
-  await rename(tmp, GRAPH_FILE); // atomic, so a reader never sees half a file
+
+/** The board a request means: ?board=, else the first one, creating one if there are none. */
+async function resolveBoard(url: URL): Promise<string> {
+  const asked = url.searchParams.get("board");
+  if (asked && okId(asked) && await readBoard(asked)) return asked;
+  const rows = await listBoards();
+  if (rows[0]) return rows[0].id;
+  const id = newId();
+  await writeBoard(id, { name: "โปรเจคแรก", ...EMPTY, savedAt: new Date().toISOString() });
+  return id;
 }
 
 /* ---------------- static ---------------- */
@@ -246,19 +275,64 @@ async function serveStatic(res: ServerResponse, pathname: string): Promise<void>
 
 /* ---------------- routes ---------------- */
 
-async function handleGraphPut(req: IncomingMessage, res: ServerResponse): Promise<void> {
+async function handleGraphPut(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
   const body = JSON.parse(await readBody(req)) as Partial<StoredGraph>;
   if (!body || !Array.isArray(body.nodes) || !Array.isArray(body.edges)) {
     return sendJson(res, 400, { error: "ต้องมี nodes และ edges เป็น array" } satisfies ApiError);
   }
-  await writeGraph({
+  // A page that still has a deleted project open must not write it back.
+  const asked = url.searchParams.get("board");
+  if (asked && !(await readBoard(asked))) {
+    return sendJson(res, 404, { error: "โปรเจคนี้ถูกลบไปแล้ว" } satisfies ApiError);
+  }
+  const id = await resolveBoard(url);
+  const current = await readBoard(id);
+  await writeBoard(id, {
+    name: typeof body.name === "string" && body.name.trim() ? body.name.trim() : current?.name || "ไม่มีชื่อ",
     goal: body.goal ?? { title: "", detail: "" },
     nodes: body.nodes,
     edges: body.edges,
     activity: Array.isArray(body.activity) ? body.activity.slice(0, 60) : [],
     savedAt: new Date().toISOString(),
   });
-  return sendJson(res, 200, { ok: true });
+  return sendJson(res, 200, { ok: true, board: id });
+}
+
+async function handleBoards(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
+  const parts = url.pathname.split("/").filter(Boolean);   // api, boards, [id]
+  const id = parts[2];
+
+  if (req.method === "GET" && !id) return sendJson(res, 200, await listBoards());
+
+  if (req.method === "POST" && !id) {
+    const body = JSON.parse((await readBody(req)) || "{}") as { name?: string };
+    const name = (body.name || "").trim() || "โปรเจคใหม่";
+    const fresh = newId();
+    await writeBoard(fresh, { name, ...EMPTY, savedAt: new Date().toISOString() });
+    return sendJson(res, 200, { id: fresh, name });
+  }
+
+  if (!id || !okId(id)) return sendJson(res, 404, { error: "ไม่พบโปรเจคนี้" } satisfies ApiError);
+  const board = await readBoard(id);
+  if (!board) return sendJson(res, 404, { error: "ไม่พบโปรเจคนี้" } satisfies ApiError);
+
+  if (req.method === "PATCH") {
+    const body = JSON.parse((await readBody(req)) || "{}") as { name?: string };
+    const name = (body.name || "").trim();
+    if (!name) return sendJson(res, 400, { error: "ต้องมีชื่อ" } satisfies ApiError);
+    await writeBoard(id, { ...board, name, savedAt: new Date().toISOString() });
+    return sendJson(res, 200, { ok: true, name });
+  }
+
+  if (req.method === "DELETE") {
+    if ((await listBoards()).length <= 1) {
+      return sendJson(res, 400, { error: "เหลือโปรเจคเดียว ลบไม่ได้" } satisfies ApiError);
+    }
+    await store.remove(id);
+    return sendJson(res, 200, { ok: true });
+  }
+
+  return sendJson(res, 405, { error: "method ไม่รองรับ" } satisfies ApiError);
 }
 
 async function handleAi(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -321,10 +395,13 @@ const server = createServer(async (req: IncomingMessage, res: ServerResponse) =>
         model: CLAUDE_MODEL || "(ค่าเริ่มต้นของ claude CLI)",
       } satisfies HealthResponse);
     }
+    if (p === "/api/boards" || p.startsWith("/api/boards/")) return handleBoards(req, res, url);
     if (p === "/api/graph" && req.method === "GET") {
-      return sendJson(res, 200, (await readGraph()) ?? {});
+      const id = await resolveBoard(url);
+      const b = await readBoard(id);
+      return sendJson(res, 200, b ? { id, ...b } : { id });
     }
-    if (p === "/api/graph" && req.method === "PUT") return handleGraphPut(req, res);
+    if (p === "/api/graph" && req.method === "PUT") return handleGraphPut(req, res, url);
     if (p === "/api/ai" && req.method === "POST") return handleAi(req, res);
 
     if (p.startsWith("/api/")) return sendJson(res, 404, { error: "ไม่มี endpoint นี้" } satisfies ApiError);
@@ -339,10 +416,28 @@ const server = createServer(async (req: IncomingMessage, res: ServerResponse) =>
   }
 });
 
+/** PostgreSQL when DATABASE_URL says so; falling back to files rather than refusing to start. */
+async function openStore(): Promise<Store> {
+  if (!DATABASE_URL) return fileStore(DATA);
+  try {
+    const pgStore = await postgresStore(DATABASE_URL);
+    return pgStore;
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    console.error(`  ⚠ ต่อฐานข้อมูลไม่ได้ (${msg})`);
+    console.error("    ใช้ไฟล์ใน data/boards/ แทนไปก่อน แก้ DATABASE_URL ใน .env แล้วรันใหม่");
+    return fileStore(DATA);
+  }
+}
+
 server.listen(PORT, HOST, async () => {
   const ok = await checkClaude();
   console.log(`Spider Process  →  http://${HOST === "0.0.0.0" ? "localhost" : HOST}:${PORT}`);
-  console.log(`  ผังเก็บที่     ${GRAPH_FILE}`);
+  store = await openStore();
+  await seedFromDisk();
+  const rows = await listBoards();
+  console.log(`  เก็บข้อมูลที่  ${store.describe()}`);
+  console.log(`  โปรเจค        ${rows.length} อัน`);
   console.log(ok
     ? `  claude CLI    พร้อมใช้งาน${CLAUDE_MODEL ? ` (model: ${CLAUDE_MODEL})` : ""}`
     : `  claude CLI    เรียก "${CLAUDE_BIN}" ไม่ได้ — ปุ่มสั่ง AI จะถูกปิดไว้`);

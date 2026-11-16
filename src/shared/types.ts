@@ -12,6 +12,7 @@
  */
 export type NodeKind =
   | "project" | "module" | "function"
+  | "input" | "output"
   | "start" | "process" | "decision" | "gateway" | "data" | "end";
 export type NodeStatus = "idea" | "todo" | "doing" | "blocked" | "done";
 export type EdgeHue = "cyan" | "amber" | "mint" | "violet" | "rose";
@@ -28,6 +29,12 @@ export interface FlowNode {
   y: number;
   /** True once a human has dragged it, or it was placed deliberately. */
   pinned?: boolean;
+  /**
+   * The node this one lives inside. Absent means the top level. Double-clicking
+   * a module or function opens its inside, which is just the nodes whose
+   * `parent` is that node — one flat list, filtered by where you are.
+   */
+  parent?: string;
 }
 
 /** Which side of a node an edge end attaches to. */
@@ -49,6 +56,8 @@ export interface FlowEdge {
   fromT?: number;
   toSide?: EdgeSide;
   toT?: number;
+  /** Same level as the nodes it joins; absent means the top level. */
+  parent?: string;
 }
 
 export interface Goal {
@@ -84,9 +93,19 @@ export interface ActivityItem {
   text: string;
 }
 
-/** What the server stores in data/graph.json. */
+/** One project, as the server stores it in data/boards/<id>.json. */
 export interface StoredGraph extends Graph {
+  name: string;
   activity: ActivityItem[];
+  savedAt: string;
+}
+
+/** A row in the project switcher — enough to list projects without loading them. */
+export interface BoardMeta {
+  id: string;
+  name: string;
+  nodes: number;
+  edges: number;
   savedAt: string;
 }
 

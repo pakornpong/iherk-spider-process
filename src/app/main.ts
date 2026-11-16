@@ -3,8 +3,8 @@
    ============================================================ */
 
 import type {
-  ActivityItem, AiResponse, EdgeHue, EdgeSide as Side, FlowEdge, FlowNode, Graph,
-  GraphInput, HealthResponse, NodeKind, NodeStatus, Op, StoredGraph,
+  ActivityItem, AiResponse, BoardMeta, EdgeHue, EdgeSide as Side, FlowEdge, FlowNode,
+  Graph, GraphInput, HealthResponse, NodeKind, NodeStatus, Op, StoredGraph,
 } from "../shared/types.ts";
 
 /* ---------- the bits of window.claude this page uses ---------- */
@@ -43,6 +43,8 @@ const KINDS: Record<NodeKind, KindSpec> = {
   project: { label: "โปรเจค",        w: 216, h: 76,  shape: "rect",    hue: "violet" },
   module:  { label: "โมดูล",         w: 192, h: 64,  shape: "rect",    hue: "cyan" },
   function:{ label: "ฟังก์ชัน",      w: 176, h: 52,  shape: "rect",    hue: "mint" },
+  input:   { label: "อินพุต",        w: 150, h: 44,  shape: "pill",    hue: "violet" },
+  output:  { label: "เอาต์พุต",      w: 150, h: 44,  shape: "pill",    hue: "amber" },
   start:   { label: "เริ่ม",         w: 142, h: 44,  shape: "pill",    hue: "mint" },
   process: { label: "งาน",           w: 192, h: 66,  shape: "rect",    hue: "cyan" },
   decision:{ label: "ตัดสินใจ",      w: 112, h: 112, shape: "diamond", hue: "amber" },
@@ -143,6 +145,9 @@ const CLIENT = uid("c");
 
 let db: ClaudeDb | null = null, userCap: ClaudeUser | null = null, sampleCap: ClaudeSample | null = null;
 let backend: HealthResponse | null = null;  // set when this page is served by the Node server
+let boardId: string | null = null;          // the project file currently open
+let boardName = "";
+const LAST_BOARD = "spider-process:board";
 let dirty = false;                          // local edits not written yet — don't let a poll overwrite them
 let myId: string | null = null, myName = "";
 let activity: ActivityItem[] = [];
@@ -171,6 +176,127 @@ function sidesFor(a: FlowNode, b: FlowNode): { from: Side; to: Side } {
   if (gapY > 4 && dy < 0) return { from: "top", to: "bottom" };
   if (dx < 0) return { from: "bottom", to: "bottom" };             // loop back, under both
   return { from: "right", to: "left" };
+}
+
+/* ---------- where we are: the top level, or inside some node ---------- */
+
+let currentParent: string | null = null;
+
+const atLevel = (p: string | undefined): boolean => (p ?? null) === currentParent;
+/** The nodes on screen right now — everything living at the level we are in. */
+const scopeNodes = (): FlowNode[] => G.nodes.filter((n) => atLevel(n.parent));
+const scopeEdges = (): FlowEdge[] => G.edges.filter((e) => atLevel(e.parent));
+/** Kinds you can step into, like folders. */
+const CAN_ENTER: NodeKind[] = ["project", "module", "function"];
+const canEnter = (n: FlowNode): boolean => CAN_ENTER.includes(n.kind);
+const childrenOf = (id: string): FlowNode[] => G.nodes.filter((n) => n.parent === id);
+/** The chain from the top level down to where we are. */
+function breadcrumb(): FlowNode[] {
+  const path: FlowNode[] = [];
+  let id = currentParent;
+  const guard = new Set<string>();
+  while (id && !guard.has(id)) {
+    guard.add(id);
+    const n = nodeById(id);
+    if (!n) break;
+    path.unshift(n);
+    id = n.parent ?? null;
+  }
+  return path;
+}
+
+/** Step inside a node, the way you open a folder. */
+function enterNode(id: string): void {
+  const n = nodeById(id);
+  if (!n || !canEnter(n)) return;
+  currentParent = id;
+  if (n.kind === "function" && !childrenOf(id).length) seedFunctionPorts();
+  afterNavigate();
+}
+function goTo(id: string | null): void {
+  currentParent = id;
+  afterNavigate();
+}
+function afterNavigate(): void {
+  setPicked([]);
+  selectedEdge = null;
+  hoverNode = null;
+  hoverEdge = null;
+  render();
+  fitStart();
+}
+/** A function opens with the two ends its body has to join. */
+function seedFunctionPorts(): void {
+  const i = addNodeAt(0, 0, { kind: "input", title: "อินพุต", status: "todo", detail: "ฟังก์ชันนี้รับอะไรเข้ามา" });
+  const o = addNodeAt(COLW * 2, 0, { kind: "output", title: "เอาต์พุต", status: "todo", detail: "ฟังก์ชันนี้ส่งอะไรออกไป" });
+  G.edges.push(newEdge(i.id, o.id));
+  scheduleSave();
+}
+/**
+ * Spread the lines that meet a node evenly along whichever side each one
+ * already uses. Sides stay as chosen; only the spacing is evened out, in the
+ * order of where the other end sits, so the lines don't cross each other.
+ */
+function evenAnchors(nodeIds: Iterable<string>): number {
+  const ids = new Set(nodeIds);
+  interface EndRef { e: FlowEdge; end: "from" | "to"; side: Side; along: number }
+  const groups = new Map<string, EndRef[]>();
+
+  for (const e of scopeEdges()) {
+    const a = nodeById(e.from), b = nodeById(e.to);
+    if (!a || !b) continue;
+    const auto = sidesFor(a, b);
+    const ends: Array<["from" | "to", FlowNode, FlowNode, Side]> = [
+      ["from", a, b, e.fromSide ?? auto.from],
+      ["to", b, a, e.toSide ?? auto.to],
+    ];
+    for (const [end, own, other, side] of ends) {
+      if (!ids.has(own.id) || !spreadable(own)) continue;
+      const key = own.id + "|" + side;
+      const ref: EndRef = {
+        e, end, side,
+        along: side === "left" || side === "right" ? other.y : other.x,
+      };
+      const list = groups.get(key);
+      if (list) list.push(ref); else groups.set(key, [ref]);
+    }
+  }
+
+  let changed = 0;
+  for (const list of groups.values()) {
+    if (list.length < 2) continue;
+    list.sort((p, q) => p.along - q.along);
+    list.forEach((ref, i) => {
+      const t = ((i + 1) / (list.length + 1) - 0.5) * 0.72;
+      if (ref.end === "from") { ref.e.fromSide = ref.side; ref.e.fromT = t; }
+      else { ref.e.toSide = ref.side; ref.e.toT = t; }
+      changed++;
+    });
+  }
+  return changed;
+}
+
+/** Cut one line, from wherever the person reached for it. */
+function cutEdge(id: string): void {
+  const e = G.edges.find((q) => q.id === id);
+  if (!e) return;
+  pushUndo();
+  const a = nodeById(e.from), b = nodeById(e.to);
+  G.edges = G.edges.filter((q) => q.id !== id);
+  if (selectedEdge === id) selectedEdge = null;
+  commit("ตัดเส้น " + (a ? a.title : "") + " → " + (b ? b.title : ""));
+}
+
+/** A node plus everything nested inside it, at any depth. */
+function withDescendants(ids: Iterable<string>): Set<string> {
+  const all = new Set(ids);
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const n of G.nodes) {
+      if (n.parent && all.has(n.parent) && !all.has(n.id)) { all.add(n.id); grew = true; }
+    }
+  }
+  return all;
 }
 
 /** Only straight-sided shapes can carry an anchor away from their mid-point. */
@@ -272,11 +398,11 @@ function wrap(text: string, font: string, maxW: number, maxLines: number): strin
 /* ---------- auto layout (layered left → right) ---------- */
 
 function autoLayout(): void {
-  const nodes = G.nodes;
+  const nodes = scopeNodes();
   if (!nodes.length) return;
   const index = new Map(nodes.map((n, i) => [n.id, i]));
   const depth = new Map(nodes.map((n) => [n.id, 0]));
-  const valid = G.edges.filter((e) => index.has(e.from) && index.has(e.to));
+  const valid = scopeEdges().filter((e) => index.has(e.from) && index.has(e.to));
 
   for (let pass = 0; pass < nodes.length + 2; pass++) {
     let changed = false;
@@ -494,15 +620,64 @@ function applyView(): void {
 
 function statusColor(s: NodeStatus): string { return "var(--" + (STATUSES[s] ?? STATUSES.todo).hue + ")"; }
 
+/**
+ * The status as a small mark inside the node, so it reads without relying on
+ * colour alone: a check for done, a half-filled dial for in progress, an empty
+ * ring for not started, an exclamation for blocked, a spark for an idea.
+ */
+function statusIcon(status: NodeStatus, cx: number, cy: number, size: number): SVGGElement {
+  const s = size / 2;
+  const col = statusColor(status);
+  const g = el("g", { class: "status-ico" });
+  const at = (x: number, y: number): string => `${(cx + x * s).toFixed(1)} ${(cy + y * s).toFixed(1)}`;
+  const line = (d: string): SVGPathElement => el("path", {
+    d, fill: "none", stroke: col, "stroke-width": "1.7",
+    "stroke-linecap": "round", "stroke-linejoin": "round", "vector-effect": "non-scaling-stroke",
+  });
+  const ring = (r: number): SVGCircleElement => el("circle", {
+    cx: cx.toFixed(1), cy: cy.toFixed(1), r: (s * r).toFixed(1),
+    fill: "none", stroke: col, "stroke-width": "1.7", "vector-effect": "non-scaling-stroke",
+  });
+
+  switch (status) {
+    case "done":
+      g.appendChild(line(`M ${at(-0.62, 0.05)} L ${at(-0.18, 0.5)} L ${at(0.66, -0.5)}`));
+      break;
+    case "doing":
+      g.appendChild(ring(0.62));
+      g.appendChild(el("path", {
+        d: `M ${at(0, 0)} L ${at(0, -0.62)} A ${(s * 0.62).toFixed(1)} ${(s * 0.62).toFixed(1)} 0 0 1 ${at(0, 0.62)} Z`,
+        fill: col, stroke: "none",
+      }));
+      break;
+    case "todo":
+      g.appendChild(ring(0.62));
+      break;
+    case "blocked":
+      g.appendChild(line(`M ${at(0, -0.62)} L ${at(0, 0.12)}`));
+      g.appendChild(el("circle", { cx: cx.toFixed(1), cy: (cy + s * 0.52).toFixed(1), r: (s * 0.13).toFixed(1), fill: col }));
+      break;
+    case "idea":
+      g.appendChild(line(
+        `M ${at(0, -0.62)} L ${at(0, 0.62)}`
+        + ` M ${at(-0.54, -0.31)} L ${at(0.54, 0.31)}`
+        + ` M ${at(-0.54, 0.31)} L ${at(0.54, -0.31)}`,
+      ));
+      break;
+  }
+  return g;
+}
+
 function render(): void {
   if (!gWorld) buildStage();
   renderEdges();
   renderNodes();
   applyView();
-  $("emptyState").hidden = !loaded || G.nodes.length > 0;
+  $("emptyState").hidden = !loaded || scopeNodes().length > 0 || currentParent !== null;
   renderList();
   renderInspector();
   renderGoalLine();
+  renderCrumbs();
 }
 
 /**
@@ -514,7 +689,7 @@ function relatedSet(): { id: string; set: Set<string> } | null {
   const id = hoverNode;
   if (!id) return null;
   const set = new Set<string>([id]);
-  for (const e of G.edges) { if (e.from === id) set.add(e.to); if (e.to === id) set.add(e.from); }
+  for (const e of scopeEdges()) { if (e.from === id) set.add(e.to); if (e.to === id) set.add(e.from); }
   return { id, set };
 }
 
@@ -529,7 +704,7 @@ function renderEdges(): void {
   const key = (id: string, s: Side): string => id + "|" + s;
   const plans: Plan[] = [];
   const counts = new Map<string, number>();
-  for (const e of G.edges) {
+  for (const e of scopeEdges()) {
     const a = nodeById(e.from), b = nodeById(e.to);
     if (!a || !b) continue;
     const auto = sidesFor(a, b);
@@ -585,9 +760,19 @@ function renderEdges(): void {
     // Draggable attachment points — faint on hover, solid once the line is
     // picked. Sized in screen pixels, and drawn in their own layer above the
     // nodes so a node cannot swallow the press.
+    // Which ends to offer. Picking the LINE offers both; picking or pointing at
+    // a NODE offers the ends that land on it — the only way to reach a line
+    // whose middle runs behind a box.
+    const ends: Array<readonly ["from" | "to", Point]> = [];
     if (picked || hoverEdge === e.id) {
+      ends.push(["from", S], ["to", E]);
+    } else {
+      if (pickedNodes.has(e.from) || hoverNode === e.from) ends.push(["from", S]);
+      if (pickedNodes.has(e.to) || hoverNode === e.to) ends.push(["to", E]);
+    }
+    if (ends.length) {
       const r = 7 / view.k, grip = 15 / view.k;
-      for (const [end, pt] of [["from", S], ["to", E]] as const) {
+      for (const [end, pt] of ends) {
         const grab = (ev: PointerEvent): void => startAnchorDrag(ev, e.id, end);
         const grip2 = el("circle", { class: "anchor-grip", cx: pt.x.toFixed(1), cy: pt.y.toFixed(1), r: grip.toFixed(2) });
         grip2.addEventListener("pointerdown", grab);
@@ -602,6 +787,30 @@ function renderEdges(): void {
         }
         gHandles.append(grip2, h);
       }
+    }
+
+    // A picked line carries its own cut button, above the nodes, so a line
+    // hidden behind a box can still be removed where you can see it.
+    if (picked) {
+      const m = midOf(pts);
+      const rr = 9 / view.k, bar = rr * 0.42;
+      const cut = el("g", { class: "edge-cut" });
+      cut.appendChild(el("circle", { cx: m.x.toFixed(1), cy: m.y.toFixed(1), r: rr.toFixed(2) }));
+      cut.appendChild(el("path", {
+        d: `M ${(m.x - bar).toFixed(1)} ${(m.y - bar).toFixed(1)} L ${(m.x + bar).toFixed(1)} ${(m.y + bar).toFixed(1)}`
+         + ` M ${(m.x + bar).toFixed(1)} ${(m.y - bar).toFixed(1)} L ${(m.x - bar).toFixed(1)} ${(m.y + bar).toFixed(1)}`,
+      }));
+      const title = el("title");
+      title.textContent = "ตัดเส้นนี้";
+      cut.appendChild(title);
+      // acts on the press itself: a "click" needs the element to survive until
+      // release, and the smallest mouse movement redraws it away
+      cut.addEventListener("pointerdown", (ev: Event) => {
+        ev.stopPropagation();
+        ev.preventDefault();
+        cutEdge(e.id);
+      });
+      gHandles.appendChild(cut);
     }
 
     if (e.label) {
@@ -629,7 +838,7 @@ function renderEdges(): void {
 function renderNodes(): void {
   gNodes.textContent = "";
   const rel = relatedSet();
-  for (const n of G.nodes) {
+  for (const n of scopeNodes()) {
     const k = kindOf(n);
     const g = el("g", { class: "node", transform: `translate(${n.x} ${n.y})`, "data-id": n.id, tabindex: "0", role: "button" });
     if (pickedNodes.has(n.id)) g.classList.add("sel");
@@ -659,7 +868,6 @@ function renderNodes(): void {
         class: "shape", d: `M 0 ${-h / 2} L ${w / 2} 0 L 0 ${h / 2} L ${-w / 2} 0 Z`,
         fill: "var(--bg-3)", stroke: sc,
       }));
-      g.appendChild(el("path", { d: "M -11 0 L 0 -11 L 11 0 L 0 11 Z", fill: sc, opacity: ".22" }));
     } else {
       g.appendChild(el("circle", { class: "shape", r: w / 2, fill: "var(--bg-3)", stroke: sc }));
       const r2 = w / 2 * 0.62;
@@ -669,19 +877,23 @@ function renderNodes(): void {
       }));
     }
 
+    // status mark: inside the box on the left, or at the centre of a diamond
+    if (inside) g.appendChild(statusIcon(n.status, -w / 2 + 17, 0, 13));
+    else if (k.shape === "diamond") g.appendChild(statusIcon(n.status, 0, 0, 16));
+
     // label
     const font = '600 12.5px "IBM Plex Sans Thai", sans-serif';
     if (inside) {
-      const lines = wrap(n.title, font, w - 30, 2);
+      const lines = wrap(n.title, font, w - 52, 2);
       const hasMeta = !!n.owner;
       const top = -((lines.length - 1) * 15) / 2 + (hasMeta && k.shape !== "pill" ? -6 : 0);
       lines.forEach((ln, i) => {
-        const t = el("text", { class: "title", x: "4", y: (top + i * 15 + 4.5).toFixed(1), "text-anchor": "middle" });
+        const t = el("text", { class: "title", x: "10", y: (top + i * 15 + 4.5).toFixed(1), "text-anchor": "middle" });
         t.textContent = ln;
         g.appendChild(t);
       });
       if (hasMeta && k.shape !== "pill") {
-        const t = el("text", { class: "sub", x: "4", y: (top + lines.length * 15 + 3).toFixed(1), "text-anchor": "middle" });
+        const t = el("text", { class: "sub", x: "10", y: (top + lines.length * 15 + 3).toFixed(1), "text-anchor": "middle" });
         t.textContent = wrap(n.owner, '400 9.5px "JetBrains Mono", monospace', w - 26, 1)[0] ?? "";
         g.appendChild(t);
       }
@@ -692,6 +904,16 @@ function renderNodes(): void {
         t.textContent = ln;
         g.appendChild(t);
       });
+    }
+
+    // a folder-ish node says how much is inside it
+    if (canEnter(n)) {
+      const inside = childrenOf(n.id).length;
+      if (inside) {
+        const t = el("text", { class: "sub", x: (w / 2 - 9).toFixed(1), y: (h / 2 - 7).toFixed(1), "text-anchor": "end" });
+        t.textContent = "⌄ " + inside;
+        g.appendChild(t);
+      }
     }
 
     // selection ring
@@ -724,9 +946,36 @@ function renderNodes(): void {
   }
 }
 
+/** The path from the project down to the level on screen. */
+function renderCrumbs(): void {
+  const bar = $("crumbs");
+  bar.textContent = "";
+  const path = breadcrumb();
+  bar.hidden = !path.length;
+  if (!path.length) return;
+
+  const crumb = (label: string, go: string | null, last: boolean): HTMLButtonElement => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "crumb";
+    b.textContent = label;
+    b.disabled = last;
+    if (!last) b.addEventListener("click", () => goTo(go));
+    return b;
+  };
+  bar.appendChild(crumb(boardName || "ทั้งโปรเจค", null, false));
+  path.forEach((n, i) => {
+    const sep = document.createElement("span");
+    sep.className = "sep";
+    sep.textContent = "/";
+    bar.append(sep, crumb(n.title || "(ไม่มีชื่อ)", n.id, i === path.length - 1));
+  });
+}
+
 function renderGoalLine(): void {
   const t = G.goal?.title ? G.goal.title : "ผังกระบวนการทำงาน";
-  const extra = G.nodes.length ? ` · ${G.nodes.length} จุด · ${G.edges.length} เส้นเชื่อม` : "";
+  const here = scopeNodes();
+  const extra = here.length ? ` · ${here.length} จุด · ${scopeEdges().length} เส้นเชื่อม` : "";
   $("goalLine").textContent = t + extra;
 }
 
@@ -736,11 +985,12 @@ function renderGoalLine(): void {
 function renderList(): void {
   const ul = $("nodeList");
   ul.textContent = "";
-  $("listCount").textContent = G.nodes.length ? "(" + G.nodes.length + ")" : "";
+  const here = scopeNodes();
+  $("listCount").textContent = here.length ? "(" + here.length + ")" : "";
 
-  const indeg = new Map<string, number>(G.nodes.map((n) => [n.id, 0]));
-  for (const e of G.edges) if (indeg.has(e.to)) indeg.set(e.to, (indeg.get(e.to) ?? 0) + 1);
-  const roots = G.nodes.filter((n) => (indeg.get(n.id) ?? 0) === 0);
+  const indeg = new Map<string, number>(here.map((n) => [n.id, 0]));
+  for (const e of scopeEdges()) if (indeg.has(e.to)) indeg.set(e.to, (indeg.get(e.to) ?? 0) + 1);
+  const roots = here.filter((n) => (indeg.get(n.id) ?? 0) === 0);
 
   const row = (n: FlowNode, repeat: boolean): HTMLButtonElement => {
     const b = document.createElement("button");
@@ -781,8 +1031,8 @@ function renderList(): void {
     return li;
   };
 
-  for (const n of (roots.length ? roots : G.nodes.slice(0, 1))) ul.appendChild(build(n));
-  for (const n of G.nodes) if (!seen.has(n.id)) ul.appendChild(build(n));   // stranded in a cycle
+  for (const n of (roots.length ? roots : here.slice(0, 1))) ul.appendChild(build(n));
+  for (const n of here) if (!seen.has(n.id)) ul.appendChild(build(n));   // stranded in a cycle
 
   // one leave on the list itself: per-button leaves go stale when it redraws
   ul.addEventListener("pointerleave", () => {
@@ -813,7 +1063,7 @@ function renderInspector(): void {
   if (!n) {
     const p = document.createElement("p");
     p.className = "hint";
-    p.textContent = G.nodes.length
+    p.textContent = scopeNodes().length
       ? "คลิกจุดเพื่อดูว่าจุดนั้นทำอะไร หรือคลิกเส้นเพื่อย้ายจุดเชื่อมของเส้นนั้น"
       : "ยังไม่มีจุดในผังนี้";
     box.appendChild(p);
@@ -898,11 +1148,7 @@ function renderInspector(): void {
       x.className = "x";
       x.textContent = "✕";
       x.title = "ตัดเส้นนี้";
-      x.addEventListener("click", () => {
-        pushUndo();
-        G.edges = G.edges.filter((q) => q.id !== e.id);
-        commit("ตัดเส้น " + n.title + " → " + tgt.title);
-      });
+      x.addEventListener("pointerdown", (ev) => { ev.preventDefault(); cutEdge(e.id); });
       li.append(ar, nm, lbl, x);
       ul.appendChild(li);
     }
@@ -941,7 +1187,13 @@ function renderInspector(): void {
       nm.className = "nm";
       nm.textContent = (src.title || "(ไม่มีชื่อ)") + (e.label ? "  ·  " + e.label : "");
       nm.addEventListener("click", () => { select(src.id); focusNode(src.id); });
-      li.append(ar, nm);
+      const x = document.createElement("button");
+      x.type = "button";
+      x.className = "x";
+      x.textContent = "✕";
+      x.title = "ตัดเส้นนี้";
+      x.addEventListener("pointerdown", (ev) => { ev.preventDefault(); cutEdge(e.id); });
+      li.append(ar, nm, x);
       ul.appendChild(li);
     }
     frag.appendChild(ul);
@@ -953,7 +1205,18 @@ function renderInspector(): void {
 
   const row = document.createElement("div");
   row.style.cssText = "display:flex;gap:7px;flex-wrap:wrap";
+  if (canEnter(n)) {
+    const inside = childrenOf(n.id).length;
+    row.appendChild(btn(inside ? "เปิดดูข้างใน (" + inside + ")" : "สร้างโฟลว์ข้างใน", () => enterNode(n.id)));
+  }
   row.appendChild(btn(CHILD_LABEL[n.kind] ?? "เพิ่มจุดถัดไป", () => addAfter(n.id)));
+  if (outEdges(n.id).length + inEdges(n.id).length > 1) {
+    row.appendChild(btn("เกลี่ยจุดเชื่อม", () => {
+      pushUndo();
+      const c = evenAnchors([n.id]);
+      commit(c ? "เกลี่ยจุดเชื่อมของ “" + n.title + "” " + c + " เส้น" : "เกลี่ยจุดเชื่อม");
+    }));
+  }
   row.appendChild(btn("ทำสำเนาจุด", () => duplicate(n.id)));
   const del = btn("ลบจุดนี้", () => removeNode(n.id));
   del.classList.add("danger");
@@ -1018,6 +1281,11 @@ function renderGroupInspector(box: HTMLElement): void {
     for (const n of nodes) { n.x = Math.round(x / 8) * 8; n.pinned = true; }
     commit("จัดแนวตั้ง " + nodes.length + " จุด");
   }));
+  row.appendChild(btn("เกลี่ยจุดเชื่อม", () => {
+    pushUndo();
+    const c = evenAnchors(nodes.map((n) => n.id));
+    commit(c ? "เกลี่ยจุดเชื่อม " + c + " เส้น" : "เกลี่ยจุดเชื่อม");
+  }));
   row.appendChild(btn("ยกเลิกการเลือก", () => { setPicked([]); redrawSelection(); }));
   const del = btn("ลบทั้ง " + nodes.length + " จุด", () => removePicked());
   del.classList.add("danger");
@@ -1067,12 +1335,8 @@ function renderEdgeInspector(box: HTMLElement): void {
   });
   reset.disabled = !custom;
   row.appendChild(reset);
-  const del = btn("ตัดเส้นนี้", () => {
-    pushUndo();
-    G.edges = G.edges.filter((q) => q.id !== e.id);
-    selectedEdge = null;
-    commit("ตัดเส้น " + a.title + " → " + b.title);
-  });
+  const del = btn("ตัดเส้นนี้", () => cutEdge(e.id));
+  del.addEventListener("pointerdown", (ev) => { ev.preventDefault(); cutEdge(e.id); });
   del.classList.add("danger");
   row.appendChild(del);
   frag.appendChild(row);
@@ -1139,7 +1403,7 @@ function addLinkRow(n: FlowNode): HTMLDivElement {
   o0.textContent = "+ เชื่อมไปยังจุด…";
   s.appendChild(o0);
   const taken = new Set(outEdges(n.id).map((e) => e.to));
-  for (const m of G.nodes) {
+  for (const m of scopeNodes()) {
     if (m.id === n.id || taken.has(m.id)) continue;
     const o = document.createElement("option");
     o.value = m.id;
@@ -1150,7 +1414,7 @@ function addLinkRow(n: FlowNode): HTMLDivElement {
     if (!s.value) return;
     const tgt = nodeById(s.value);
     pushUndo();
-    G.edges.push({ id: uid("e"), from: n.id, to: s.value, label: "" });
+    G.edges.push(newEdge(n.id, s.value));
     commit("เชื่อม " + n.title + " → " + (tgt ? tgt.title : ""));
   });
   wrapEl.appendChild(s);
@@ -1217,8 +1481,15 @@ function addNodeAt(x: number, y: number, extra?: Partial<FlowNode>): FlowNode {
     id: uid("n"), title: "จุดใหม่", detail: "", kind: "process", status: "idea",
     owner: "", x, y, pinned: true, ...extra,
   };
+  if (currentParent && n.parent === undefined) n.parent = currentParent;
   G.nodes.push(n);
   return n;
+}
+/** Every edge belongs to the level it was drawn on. */
+function newEdge(from: string, to: string, label = ""): FlowEdge {
+  const e: FlowEdge = { id: uid("e"), from, to, label };
+  if (currentParent) e.parent = currentParent;
+  return e;
 }
 /** Add a node one step to the right of `id`, a level down when `id` is a breakdown node. */
 function addAfter(id: string): void {
@@ -1230,7 +1501,7 @@ function addAfter(id: string): void {
   const n = addNodeAt(src.x + COLW, src.y + sibs * ROWH, kind
     ? { kind, title: kind === "function" ? "ฟังก์ชันใหม่" : "โมดูลใหม่" }
     : undefined);
-  G.edges.push({ id: uid("e"), from: id, to: n.id, label: "" });
+  G.edges.push(newEdge(id, n.id));
   setPicked([n.id]);
   commit((kind ? "เพิ่ม" + KINDS[kind].label + "ใน “" : "เพิ่มจุดถัดจาก “") + src.title + "”");
 }
@@ -1249,22 +1520,25 @@ function removeNode(id: string): void {
   const n = nodeById(id);
   if (!n) return;
   pushUndo();
-  G.nodes = G.nodes.filter((m) => m.id !== id);
-  G.edges = G.edges.filter((e) => e.from !== id && e.to !== id);
-  pickedNodes.delete(id);
-  if (selected === id) selected = null;
-  commit("ลบจุด “" + n.title + "”");
+  const gone = withDescendants([id]);   // emptying a module takes its contents with it
+  G.nodes = G.nodes.filter((m) => !gone.has(m.id));
+  G.edges = G.edges.filter((e) => !gone.has(e.from) && !gone.has(e.to) && !(e.parent && gone.has(e.parent)));
+  for (const g of gone) pickedNodes.delete(g);
+  if (selected && gone.has(selected)) selected = null;
+  const inside = gone.size - 1;
+  commit("ลบจุด “" + n.title + "”" + (inside ? " พร้อมของข้างใน " + inside + " จุด" : ""));
 }
-/** Delete every picked node, and the lines touching them. */
+/** Delete every picked node, the lines touching them, and whatever is inside. */
 function removePicked(): void {
-  const ids = new Set(pickedNodes);
-  if (!ids.size) return;
-  if (ids.size === 1) { removeNode(ids.values().next().value as string); return; }
+  if (!pickedNodes.size) return;
+  if (pickedNodes.size === 1) { removeNode(pickedNodes.values().next().value as string); return; }
   pushUndo();
-  G.nodes = G.nodes.filter((n) => !ids.has(n.id));
-  G.edges = G.edges.filter((e) => !ids.has(e.from) && !ids.has(e.to));
+  const picked = pickedNodes.size;
+  const gone = withDescendants(pickedNodes);
+  G.nodes = G.nodes.filter((n) => !gone.has(n.id));
+  G.edges = G.edges.filter((e) => !gone.has(e.from) && !gone.has(e.to) && !(e.parent && gone.has(e.parent)));
   setPicked([]);
-  commit("ลบ " + ids.size + " จุด");
+  commit("ลบ " + picked + " จุด" + (gone.size > picked ? " พร้อมของข้างใน " + (gone.size - picked) + " จุด" : ""));
 }
 
 /* ---------- undo ---------- */
@@ -1324,11 +1598,20 @@ async function doSave(): Promise<void> {
   saving = true;
   try {
     if (backend) {
-      const r = await fetch("api/graph", {
+      const r = await fetch("api/graph" + (boardId ? "?board=" + encodeURIComponent(boardId) : ""), {
         method: "PUT",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ goal: G.goal, nodes: G.nodes, edges: G.edges, activity }),
+        body: JSON.stringify({ name: boardName, goal: G.goal, nodes: G.nodes, edges: G.edges, activity }),
       });
+      if (r.status === 404) {
+        // the project was deleted somewhere else; fall back instead of recreating it
+        boardId = null;
+        lastSaved = "";
+        setSync("", "โปรเจคนี้ถูกลบไปแล้ว");
+        await loadBoards();
+        await pullGraph(true);
+        return;
+      }
       if (!r.ok) throw new Error("HTTP " + r.status);
       setSync("live", "บันทึกลงเซิร์ฟเวอร์แล้ว");
     } else if (db && !readOnly) {
@@ -1409,7 +1692,7 @@ function timeAgo(ts: number): string {
 interface AnchorDragState { id: string; end: "from" | "to"; before: string | null; moved: boolean }
 /** One drag can carry several nodes: each keeps its offset and its starting spot. */
 interface DragOffset { id: string; dx: number; dy: number; x0: number; y0: number }
-interface DragState { offs: DragOffset[]; sx: number; sy: number; moved: boolean; before: string | null }
+interface DragState { offs: DragOffset[]; primary: string; sx: number; sy: number; moved: boolean; before: string | null }
 interface MarqueeState { x0: number; y0: number; x1: number; y1: number; add: boolean }
 /** `hand` is true when space was held: only then does the drag move the canvas. */
 interface PanState { sx: number; sy: number; vx: number; vy: number; moved: boolean; hand: boolean }
@@ -1419,6 +1702,12 @@ interface PinchState { d: number; k: number; mx: number; my: number; vx: number;
 let drag: DragState | null = null, pan: PanState | null = null, link: LinkState | null = null;
 let anchorDrag: AnchorDragState | null = null;
 let marquee: MarqueeState | null = null;
+/**
+ * Double-click is detected here rather than from the browser's `dblclick`:
+ * the first click re-renders the node, so the element the browser would
+ * anchor that event to is already gone by the time the second click lands.
+ */
+let lastClick: { id: string; t: number } | null = null;
 /** Space held = Photoshop's hand tool: drag moves the canvas instead of a node. */
 let spaceHeld = false;
 const pointers = new Map<number, Point>();
@@ -1434,6 +1723,12 @@ function startDrag(ev: PointerEvent, n: FlowNode): void {
   if (spaceHeld) return;   // hand tool wins
   ev.stopPropagation();
 
+  // second press on the same node, soon after the first: open it
+  if (lastClick && lastClick.id === n.id && Date.now() - lastClick.t < 450) {
+    lastClick = null;
+    if (canEnter(n)) { enterNode(n.id); return; }
+  }
+
   // shift adds to or removes from the group; pressing outside it starts a new one
   if (ev.shiftKey) togglePick(n.id);
   else if (!pickedNodes.has(n.id)) setPicked([n.id]);
@@ -1446,7 +1741,7 @@ function startDrag(ev: PointerEvent, n: FlowNode): void {
     .map((id) => nodeById(id))
     .filter((m): m is FlowNode => m !== null)
     .map((m) => ({ id: m.id, dx: m.x - p.x, dy: m.y - p.y, x0: m.x, y0: m.y }));
-  drag = { offs, sx: p.x, sy: p.y, moved: false, before: null };
+  drag = { offs, primary: n.id, sx: p.x, sy: p.y, moved: false, before: null };
   stage.setPointerCapture(ev.pointerId);
 }
 function startAnchorDrag(ev: PointerEvent, id: string, end: "from" | "to"): void {
@@ -1612,7 +1907,7 @@ function drawMarquee(): void {
 function applyMarquee(m: MarqueeState): void {
   const x0 = Math.min(m.x0, m.x1), x1 = Math.max(m.x0, m.x1);
   const y0 = Math.min(m.y0, m.y1), y1 = Math.max(m.y0, m.y1);
-  const hits = G.nodes
+  const hits = scopeNodes()
     .filter((n) => {
       const b = boxOf(n);
       return n.x + b.w / 2 >= x0 && n.x - b.w / 2 <= x1
@@ -1628,8 +1923,11 @@ function endPointer(ev: PointerEvent): void {
   if (pointers.size < 2) pinch = null;
 
   if (anchorDrag) {
-    const { moved, before } = anchorDrag;
+    const { moved, before, id } = anchorDrag;
     anchorDrag = null;
+    // a press on a handle that did not move picks the line it belongs to,
+    // which is how you reach a line running behind a box
+    if (!moved) { selectEdge(id); return; }
     if (moved && before !== null) {
       undoStack.push(before);
       if (undoStack.length > 40) undoStack.shift();
@@ -1649,7 +1947,7 @@ function endPointer(ev: PointerEvent): void {
     if (target && target.id !== from) {
       if (!G.edges.some((e) => e.from === from && e.to === target.id)) {
         pushUndo();
-        G.edges.push({ id: uid("e"), from, to: target.id, label: "" });
+        G.edges.push(newEdge(from, target.id));
         const a = nodeById(from);
         commit("เชื่อม " + (a ? a.title : "") + " → " + target.title);
       }
@@ -1657,7 +1955,7 @@ function endPointer(ev: PointerEvent): void {
       pushUndo();
       const p = toWorld(ev.clientX, ev.clientY);
       const n = addNodeAt(Math.round(p.x / 8) * 8, Math.round(p.y / 8) * 8);
-      G.edges.push({ id: uid("e"), from, to: n.id, label: "" });
+      G.edges.push(newEdge(from, n.id));
       selected = n.id;
       const a = nodeById(from);
       commit("เพิ่มจุดใหม่ต่อจาก “" + (a ? a.title : "") + "”");
@@ -1665,8 +1963,10 @@ function endPointer(ev: PointerEvent): void {
     return;
   }
   if (drag) {
-    const { moved, before } = drag;
+    const { moved, before, primary } = drag;
     drag = null;
+    // a press that did not move counts as a click, and arms the next one
+    lastClick = moved ? null : { id: primary, t: Date.now() };
     if (moved && before !== null) {
       undoStack.push(before);
       if (undoStack.length > 40) undoStack.shift();
@@ -1694,8 +1994,9 @@ stage.addEventListener("pointercancel", endPointer);
 
 function nodeUnder(cx: number, cy: number): FlowNode | null {
   const p = toWorld(cx, cy);
-  for (let i = G.nodes.length - 1; i >= 0; i--) {
-    const n = G.nodes[i]!;
+  const list = scopeNodes();
+  for (let i = list.length - 1; i >= 0; i--) {
+    const n = list[i]!;
     const b = boxOf(n);
     if (Math.abs(p.x - n.x) <= b.w / 2 + 6 && Math.abs(p.y - n.y) <= b.h / 2 + 6) return n;
   }
@@ -1739,7 +2040,11 @@ stage.addEventListener("wheel", (ev: WheelEvent) => {
 }, { passive: false });
 
 stage.addEventListener("dblclick", (ev: MouseEvent) => {
-  if (nodeUnder(ev.clientX, ev.clientY)) return;
+  const hit = nodeUnder(ev.clientX, ev.clientY);
+  if (hit) {
+    if (canEnter(hit)) enterNode(hit.id);   // open it like a folder
+    return;
+  }
   pushUndo();
   const p = toWorld(ev.clientX, ev.clientY);
   const n = addNodeAt(Math.round(p.x / 8) * 8, Math.round(p.y / 8) * 8);
@@ -1750,7 +2055,7 @@ stage.addEventListener("dblclick", (ev: MouseEvent) => {
 interface BBox { x0: number; y0: number; x1: number; y1: number; w: number; h: number }
 function bbox(): BBox {
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-  for (const n of G.nodes) {
+  for (const n of scopeNodes()) {
     const b = boxOf(n);
     x0 = Math.min(x0, n.x - b.w / 2); x1 = Math.max(x1, n.x + b.w / 2);
     y0 = Math.min(y0, n.y - b.h / 2); y1 = Math.max(y1, n.y + b.h / 2 + 30);
@@ -1758,7 +2063,7 @@ function bbox(): BBox {
   return { x0, y0, x1, y1, w: Math.max(1, x1 - x0), h: Math.max(1, y1 - y0) };
 }
 function fit(): void {
-  if (!G.nodes.length) { view = { x: stage.clientWidth / 2, y: stage.clientHeight / 2, k: 1 }; applyView(); return; }
+  if (!scopeNodes().length) { view = { x: stage.clientWidth / 2, y: stage.clientHeight / 2, k: 1 }; applyView(); return; }
   const b = bbox(), pad = 52;
   const r = stage.getBoundingClientRect();
   view.k = clamp(Math.min(r.width / (b.w + pad * 2), r.height / (b.h + pad * 2)), 0.22, 1.3);
@@ -1768,7 +2073,7 @@ function fit(): void {
 }
 /** Opening view: readable size, parked at the start of the flow. */
 function fitStart(): void {
-  if (!G.nodes.length) { view = { x: stage.clientWidth / 2, y: stage.clientHeight / 2, k: 1 }; applyView(); return; }
+  if (!scopeNodes().length) { view = { x: stage.clientWidth / 2, y: stage.clientHeight / 2, k: 1 }; applyView(); return; }
   const b = bbox(), pad = 52;
   const r = stage.getBoundingClientRect();
   const k = clamp(Math.min(r.width / (b.w + pad * 2), r.height / (b.h + pad * 2)), 0.62, 1.1);
@@ -1790,11 +2095,17 @@ const OPS_SPEC = `ชนิดจุดมีสองกลุ่ม: กลุ
 {"op":"disconnect","from":"...","to":"..."}
 {"op":"set_goal","title":"...","detail":"..."}`;
 
+/** Only the level on screen goes to Claude: smaller prompt, and edits land where you are. */
 function graphForAI() {
+  const here = scopeNodes();
+  const ids = new Set(here.map((n) => n.id));
+  const at = currentParent ? nodeById(currentParent) : null;
   return {
     goal: G.goal,
-    nodes: G.nodes.map((n) => ({ id: n.id, title: n.title, detail: n.detail, kind: n.kind, status: n.status, owner: n.owner })),
-    edges: G.edges.map((e) => ({ from: e.from, to: e.to, label: e.label || "" })),
+    level: at ? `ข้างใน ${KINDS[at.kind].label} “${at.title}”` : "ชั้นบนสุดของโปรเจค",
+    nodes: here.map((n) => ({ id: n.id, title: n.title, detail: n.detail, kind: n.kind, status: n.status, owner: n.owner })),
+    edges: scopeEdges().filter((e) => ids.has(e.from) && ids.has(e.to))
+      .map((e) => ({ from: e.from, to: e.to, label: e.label || "" })),
   };
 }
 
@@ -1919,13 +2230,14 @@ function applyOps(ops: Op[]): number {
             status: isStatus(raw.status) ? raw.status : "todo",
             owner: str(raw.owner, 60),
             x: 0, y: 0, pinned: false,
+            ...(currentParent ? { parent: currentParent } : {}),   // AI edits the level on screen
           });
           count++;
           const after = Array.isArray(raw.after) ? raw.after : (raw.after ? [raw.after] : []);
           for (const a of after) {
             const from = resolve(a);
             if (from && !G.edges.some((e) => e.from === from && e.to === id)) {
-              G.edges.push({ id: uid("e"), from, to: id, label: str(raw.label, 30) });
+              G.edges.push(newEdge(from, id, str(raw.label, 30)));
             }
           }
           break;
@@ -1954,7 +2266,7 @@ function applyOps(ops: Op[]): number {
           const from = resolve(raw.from), to = resolve(raw.to);
           if (!from || !to || from === to) continue;
           if (G.edges.some((e) => e.from === from && e.to === to)) continue;
-          G.edges.push({ id: uid("e"), from, to, label: str(raw.label, 30) });
+          G.edges.push(newEdge(from, to, str(raw.label, 30)));
           count++;
           break;
         }
@@ -2012,6 +2324,18 @@ function loadInto(data: GraphInput | null, fromRemote?: boolean): void {
   G.edges = Array.isArray(data?.edges)
     ? data.edges.map((e) => ({ id: uid("e"), label: "", ...e }))
     : [];
+  // Anything left inside a node that no longer exists would be invisible at
+  // every level: bring it back up to the top rather than lose it.
+  const present = new Set(G.nodes.map((n) => n.id));
+  let rescued = 0;
+  for (const n of G.nodes) {
+    if (n.parent && !present.has(n.parent)) { delete n.parent; rescued++; }
+  }
+  if (rescued) {
+    const live = new Set(G.nodes.map((n) => n.id));
+    for (const e of G.edges) if (e.parent && !live.has(e.parent)) delete e.parent;
+    console.warn(`[spider] ย้าย ${rescued} จุดที่ค้างอยู่ในกล่องที่ถูกลบ กลับขึ้นชั้นบนสุด`);
+  }
   if (G.nodes.length && !G.nodes.some((n) => n.pinned)) autoLayout();
   if (selected && !nodeById(selected)) selected = null;
   $<HTMLInputElement>("goalTitle").value = G.goal.title || "";
@@ -2084,9 +2408,26 @@ $("btnAdd").addEventListener("click", () => {
   selected = n.id;
   commit("เพิ่มจุดใหม่");
 });
+// A new project starts below whatever is already on the map, so it never
+// lands on top of existing work, and the view jumps to it.
+$("btnProject").addEventListener("click", () => {
+  pushUndo();
+  const b = scopeNodes().length ? bbox() : null;
+  const n = addNodeAt(
+    b ? Math.round(b.x0 / 8) * 8 : 0,
+    b ? Math.round((b.y1 + ROWH * 1.6) / 8) * 8 : 0,
+    {
+      title: "โปรเจคใหม่", kind: "project", status: "idea",
+      detail: "โปรเจคนี้คืออะไร แล้วแตกเป็นโมดูลอะไรบ้าง",
+    },
+  );
+  setPicked([n.id]);
+  commit("เพิ่มโปรเจคใหม่");
+  focusNode(n.id);
+});
 $("btnLayout").addEventListener("click", () => {
   pushUndo();
-  for (const n of G.nodes) n.pinned = false;
+  for (const n of scopeNodes()) n.pinned = false;
   autoLayout();
   commit("จัดผังใหม่");
   fit();
@@ -2096,6 +2437,50 @@ $("btnUndo").addEventListener("click", undo);
 $("btnRedo").addEventListener("click", redo);
 $("zIn").addEventListener("click", () => { view.k = clamp(view.k * 1.2, 0.25, 2.4); applyView(); });
 $("zOut").addEventListener("click", () => { view.k = clamp(view.k / 1.2, 0.25, 2.4); applyView(); });
+$("boardPick").addEventListener("change", (e) => {
+  void openBoard((e.target as HTMLSelectElement).value);
+});
+$("btnNewBoard").addEventListener("click", async () => {
+  const r = await fetch("api/boards", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ name: "โปรเจคใหม่" }),
+  });
+  if (!r.ok) return;
+  const b = await r.json() as { id: string };
+  await openBoard(b.id);
+  $("tab-list").click();
+  $<HTMLInputElement>("boardName").focus();
+  $<HTMLInputElement>("boardName").select();
+});
+$("boardName").addEventListener("change", async (e) => {
+  const name = (e.target as HTMLInputElement).value.trim();
+  if (!name || !boardId) return;
+  boardName = name;
+  await fetch("api/boards/" + encodeURIComponent(boardId), {
+    method: "PATCH", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ name }),
+  });
+  await loadBoards();
+});
+$("btnDeleteBoard").addEventListener("click", async () => {
+  if (!boardId) return;
+  const btn = $<HTMLButtonElement>("btnDeleteBoard");
+  // two-step: the second click within a few seconds is the confirmation
+  if (btn.dataset["armed"] !== "1") {
+    btn.dataset["armed"] = "1";
+    btn.textContent = "กดอีกครั้งเพื่อลบ “" + boardName + "”";
+    setTimeout(() => { btn.dataset["armed"] = "0"; btn.textContent = "ลบโปรเจคนี้"; }, 4000);
+    return;
+  }
+  btn.dataset["armed"] = "0";
+  btn.textContent = "ลบโปรเจคนี้";
+  const r = await fetch("api/boards/" + encodeURIComponent(boardId), { method: "DELETE" });
+  if (!r.ok) return;
+  boardId = null;
+  try { localStorage.removeItem(LAST_BOARD); } catch { /* private window */ }
+  await openBoard("");
+});
+
 $("projectBtn").addEventListener("click", seedProject);
 $("seedBtn").addEventListener("click", seedSample);
 $("blankBtn").addEventListener("click", seedBlank);
@@ -2176,8 +2561,18 @@ document.addEventListener("keydown", (e: KeyboardEvent) => {
     if (e.shiftKey) redo(); else undo();
   } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "a") {
     e.preventDefault();
-    setPicked(G.nodes.map((n) => n.id));
+    setPicked(scopeNodes().map((n) => n.id));
     redrawSelection();
+  } else if ((e.key === "Delete" || e.key === "Backspace") && selectedEdge) {
+    e.preventDefault();
+    const edge = G.edges.find((q) => q.id === selectedEdge);
+    if (edge) {
+      pushUndo();
+      const a = nodeById(edge.from), b = nodeById(edge.to);
+      G.edges = G.edges.filter((q) => q.id !== edge.id);
+      selectedEdge = null;
+      commit("ตัดเส้น " + (a ? a.title : "") + " → " + (b ? b.title : ""));
+    }
   } else if ((e.key === "Delete" || e.key === "Backspace") && pickedNodes.size) {
     e.preventDefault();
     removePicked();
@@ -2223,35 +2618,86 @@ async function connectBackend(health: HealthResponse): Promise<void> {
   const sendBtn = $<HTMLButtonElement>("aiSend");
   sendBtn.disabled = !health.claude;
   sendBtn.textContent = health.claude ? "ให้ AI แก้ผัง" : "เครื่องนี้ยังไม่มี claude CLI";
+  try { boardId = localStorage.getItem(LAST_BOARD); } catch { /* private window */ }
   await pullGraph(true);
+  await loadBoards();
   setInterval(() => void pullGraph(false), 3000);
 }
+
+/* ---------- projects (one file each, like folders) ---------- */
+
+async function loadBoards(): Promise<void> {
+  try {
+    const r = await fetch("api/boards", { cache: "no-store" });
+    if (!r.ok) return;
+    renderBoardPick(await r.json() as BoardMeta[]);
+  } catch { /* keep whatever the picker shows */ }
+}
+function renderBoardPick(rows: BoardMeta[]): void {
+  const sel = $<HTMLSelectElement>("boardPick");
+  sel.textContent = "";
+  for (const b of rows) {
+    const o = document.createElement("option");
+    o.value = b.id;
+    o.textContent = b.name + " · " + b.nodes + " จุด";
+    if (b.id === boardId) o.selected = true;
+    sel.appendChild(o);
+  }
+  sel.hidden = false;
+  $("btnNewBoard").hidden = false;
+  $("boardNameField").hidden = false;
+  $("boardActions").hidden = rows.length <= 1;   // never offer to delete the last one
+}
+/** Switch to another project file: drop everything about the old one first. */
+async function openBoard(id: string): Promise<void> {
+  boardId = id;
+  try { localStorage.setItem(LAST_BOARD, id); } catch { /* private window */ }
+  undoStack = [];
+  redoStack = [];
+  syncUndoButtons();
+  setPicked([]);
+  selectedEdge = null;
+  activity = [];
+  lastSaved = "";
+  dirty = false;
+  loaded = false;
+  await pullGraph(true);
+  await loadBoards();
+}
+
 async function pullGraph(first: boolean): Promise<void> {
   if (dirty || saving || drag || link) return;   // never clobber an edit in progress
-  let j: Partial<StoredGraph> | null = null;
+  let j: (Partial<StoredGraph> & { id?: string }) | null = null;
   try {
-    const r = await fetch("api/graph", { cache: "no-store" });
-    if (r.ok) j = await r.json() as Partial<StoredGraph>;
+    const q = boardId ? "?board=" + encodeURIComponent(boardId) : "";
+    const r = await fetch("api/graph" + q, { cache: "no-store" });
+    if (r.ok) j = await r.json() as Partial<StoredGraph> & { id?: string };
   } catch {
     setSync("", "ต่อเซิร์ฟเวอร์ไม่ได้");
     if (first) { loaded = true; render(); }
     return;
   }
   setSync("live", "ต่อเซิร์ฟเวอร์แล้ว");
-  if (Array.isArray(j?.activity) && JSON.stringify(j.activity) !== JSON.stringify(activity)) {
-    activity = j.activity;
-    renderLog();
-  }
-  if (!j || !Array.isArray(j.nodes) || !j.nodes.length) {
+  if (!j) {
     if (first) { loaded = true; render(); }
     return;
   }
-  const incoming = JSON.stringify({ goal: j.goal, nodes: j.nodes, edges: j.edges });
+  if (typeof j.id === "string") boardId = j.id;   // the server may have chosen for us
+  if (typeof j.name === "string" && j.name !== boardName) {
+    boardName = j.name;
+    $<HTMLInputElement>("boardName").value = boardName;
+  }
+  if (Array.isArray(j.activity) && JSON.stringify(j.activity) !== JSON.stringify(activity)) {
+    activity = j.activity;
+    renderLog();
+  }
+  const incoming = JSON.stringify({ goal: j.goal, nodes: j.nodes ?? [], edges: j.edges ?? [] });
   if (incoming === lastSaved) {
     if (!loaded) { loaded = true; render(); }
     return;
   }
   loadInto(j, loaded);
+  lastSaved = incoming;   // compare against what the server actually holds
 }
 
 /* ---------- capabilities (when served as a claude.ai artifact) ---------- */
