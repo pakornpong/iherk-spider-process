@@ -3,8 +3,13 @@
 // Two things the page cannot do on its own when it runs outside claude.ai:
 //   POST /api/ai        asks Claude by shelling out to the `claude` CLI, so no
 //                       API key is needed — it uses whatever the CLI is logged in as.
-//   GET/PUT /api/graph  keeps the flow map in data/graph.json so every browser
-//                       pointed at this server sees the same map.
+//   GET/PUT /api/graph  keeps the flow map (Postgres or data/boards/) so every
+//                       browser pointed at this server sees the same map.
+//   POST /api/graph/patch
+//                       saves only what changed, merged over whatever is newest,
+//                       so several people can edit the same map at once.
+//   GET /api/events     Server-Sent Events: "this board changed" and who else
+//                       has it open, pushed the moment it happens.
 //
 // Runs straight off the TypeScript: Node strips the types, no build step, no
 // runtime dependencies.
@@ -16,8 +21,10 @@ import { fileURLToPath } from "node:url";
 import { dirname, join, normalize, extname, resolve as resolvePath } from "node:path";
 
 import { boardsOnDisk, fileStore, postgresStore, type Store } from "./db.ts";
+import { applyPatch, diffGraph, tidy, type GraphPatch } from "./shared/merge.ts";
 import type {
-  AiRequest, AiResponse, ApiError, BoardMeta, ClaudeCliEnvelope, HealthResponse, StoredGraph,
+  ActivityItem, AiRequest, AiResponse, ApiError, BoardMeta, ClaudeCliEnvelope, Graph, HealthResponse,
+  PatchRequest, Peer, StoredGraph,
 } from "./shared/types.ts";
 
 // .env sits next to package.json; without one everything falls back to defaults
@@ -256,6 +263,153 @@ async function resolveBoard(url: URL): Promise<string> {
   return id;
 }
 
+/* ---------------- several writers at once ---------------- */
+
+/**
+ * Writes to one board run one at a time: read, merge, write. Without this two
+ * saves landing together would both read the same version and one would lose.
+ * (In-process, so it holds for the single server PM2 runs.)
+ */
+const locks = new Map<string, Promise<unknown>>();
+function withBoard<T>(id: string, fn: () => Promise<T>): Promise<T> {
+  const prev = locks.get(id) ?? Promise.resolve();
+  const run = prev.then(fn, fn);
+  const tail = run.catch(() => {});
+  locks.set(id, tail);
+  void tail.then(() => { if (locks.get(id) === tail) locks.delete(id); });
+  return run;
+}
+
+/**
+ * Recent versions of each board, by revision. A whole-map PUT that says which
+ * revision it started from is turned into a patch against that version, so an
+ * agent or an old page saving a full map still merges instead of overwriting.
+ */
+const HISTORY = 30;
+const history = new Map<string, Map<number, string>>();
+function remember(id: string, b: StoredGraph): void {
+  const rev = b.rev ?? 0;
+  let h = history.get(id);
+  if (!h) history.set(id, h = new Map());
+  if (h.has(rev)) return;
+  h.set(rev, JSON.stringify({ goal: b.goal, nodes: b.nodes, edges: b.edges }));
+  while (h.size > HISTORY) h.delete(h.keys().next().value as number);
+}
+function recall(id: string, rev: number): Graph | null {
+  const s = history.get(id)?.get(rev);
+  return s ? JSON.parse(s) as Graph : null;
+}
+
+/** Edges that arrive without an id get one, so later patches can name them. */
+function withIds(g: Graph): Graph {
+  g.nodes = (Array.isArray(g.nodes) ? g.nodes : []).filter((n) => n && typeof n.id === "string");
+  g.edges = (Array.isArray(g.edges) ? g.edges : [])
+    .filter((e) => e && typeof e.from === "string" && typeof e.to === "string")
+    .map((e) => (typeof e.id === "string" && e.id ? e : { ...e, id: "e" + newId().slice(1) }));
+  return g;
+}
+
+/** Lines from everyone, newest first, each line once. */
+function mergeActivity(cur: ActivityItem[], more: unknown): ActivityItem[] {
+  const incoming = (Array.isArray(more) ? more : [])
+    .filter((a): a is ActivityItem => !!a && typeof a === "object" && typeof (a as ActivityItem).text === "string")
+    .map((a) => ({
+      t: Number(a.t) || Date.now(),
+      who: a.who === "ai" ? "ai" as const : "me" as const,
+      uid: String(a.uid ?? "").slice(0, 60),
+      ...(a.name ? { name: String(a.name).slice(0, 40) } : {}),
+      text: a.text.slice(0, 300),
+    }));
+  const seen = new Set<string>();
+  return [...incoming, ...cur]
+    .filter((a) => {
+      const k = a.t + "|" + a.uid + "|" + a.text;
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    })
+    .sort((a, b) => b.t - a.t)
+    .slice(0, 60);
+}
+
+/**
+ * The one way a board's map changes: under the lock, against the newest
+ * version, bumping the revision and telling everyone who has it open.
+ */
+async function changeBoard(
+  id: string, by: string,
+  fn: (cur: StoredGraph) => Partial<StoredGraph>,
+): Promise<StoredGraph & { id: string }> {
+  const out = await withBoard(id, async () => {
+    const cur = await readBoard(id);
+    if (!cur) throw Object.assign(new Error("โปรเจคนี้ถูกลบไปแล้ว"), { status: 404 });
+    remember(id, cur);
+    const next: StoredGraph = { ...cur, ...fn(cur), savedAt: new Date().toISOString(), rev: (cur.rev ?? 0) + 1 };
+    await writeBoard(id, next);
+    remember(id, next);
+    return next;
+  });
+  broadcast(id, "change", { rev: out.rev, by });
+  return { id, ...out };
+}
+
+/* ---------------- live: Server-Sent Events + presence ---------------- */
+
+interface Conn extends Peer { board: string; res: ServerResponse }
+/** Open event streams, one per browser tab. */
+const conns = new Map<string, Conn>();
+
+function sse(res: ServerResponse, event: string, data: unknown): void {
+  res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+}
+/** `board` null = everyone, whatever they have open. */
+function broadcast(board: string | null, event: string, data: unknown): void {
+  for (const c of conns.values()) if (board === null || c.board === board) sse(c.res, event, data);
+}
+const peersOf = (board: string): Peer[] =>
+  [...conns.values()].filter((c) => c.board === board).map(({ client, name, sel }) => ({ client, name, sel }));
+const broadcastPresence = (board: string): void => broadcast(board, "presence", peersOf(board));
+
+// keeps proxies and idle sockets from closing a quiet stream
+setInterval(() => { for (const c of conns.values()) c.res.write(": ping\n\n"); }, 20000).unref();
+
+function handleEvents(req: IncomingMessage, res: ServerResponse, url: URL): void {
+  const board = url.searchParams.get("board") || "";
+  const client = url.searchParams.get("client") || "";
+  if (!okId(board) || !okId(client)) return sendJson(res, 400, { error: "ต้องมี board และ client" } satisfies ApiError);
+
+  res.writeHead(200, {
+    "content-type": "text/event-stream; charset=utf-8",
+    "cache-control": "no-store",
+    connection: "keep-alive",
+    "x-accel-buffering": "no",
+  });
+  res.write("retry: 2000\n\n");
+
+  const old = conns.get(client);
+  if (old && old.res !== res) old.res.end();
+  const conn: Conn = { client, board, name: old?.name ?? "", sel: null, res };
+  conns.set(client, conn);
+  sse(res, "presence", peersOf(board));
+  if (old && old.board !== board) broadcastPresence(old.board);
+
+  req.on("close", () => {
+    if (conns.get(client)?.res !== res) return;
+    conns.delete(client);
+    broadcastPresence(board);
+  });
+}
+
+async function handlePresence(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  const body = JSON.parse((await readBody(req, 4096)) || "{}") as Partial<Peer>;
+  const c = conns.get(String(body.client ?? ""));
+  if (!c) return sendJson(res, 404, { error: "ยังไม่ได้เปิด /api/events" } satisfies ApiError);
+  c.name = String(body.name ?? "").trim().slice(0, 40);
+  c.sel = typeof body.sel === "string" && okId(body.sel) ? body.sel : null;
+  broadcastPresence(c.board);
+  return sendJson(res, 200, { ok: true });
+}
+
 /* ---------------- static ---------------- */
 
 async function serveStatic(res: ServerResponse, pathname: string): Promise<void> {
@@ -275,8 +429,13 @@ async function serveStatic(res: ServerResponse, pathname: string): Promise<void>
 
 /* ---------------- routes ---------------- */
 
+/**
+ * The whole map at once. With `base` (the revision it was read at) the
+ * difference from that version is merged over the newest one, so whatever
+ * others saved in between survives. Without `base` it overwrites, as before.
+ */
 async function handleGraphPut(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
-  const body = JSON.parse(await readBody(req)) as Partial<StoredGraph>;
+  const body = JSON.parse(await readBody(req)) as Partial<StoredGraph> & { base?: number; client?: string };
   if (!body || !Array.isArray(body.nodes) || !Array.isArray(body.edges)) {
     return sendJson(res, 400, { error: "ต้องมี nodes และ edges เป็น array" } satisfies ApiError);
   }
@@ -286,16 +445,37 @@ async function handleGraphPut(req: IncomingMessage, res: ServerResponse, url: UR
     return sendJson(res, 404, { error: "โปรเจคนี้ถูกลบไปแล้ว" } satisfies ApiError);
   }
   const id = await resolveBoard(url);
-  const current = await readBoard(id);
-  await writeBoard(id, {
-    name: typeof body.name === "string" && body.name.trim() ? body.name.trim() : current?.name || "ไม่มีชื่อ",
-    goal: body.goal ?? { title: "", detail: "" },
-    nodes: body.nodes,
-    edges: body.edges,
-    activity: Array.isArray(body.activity) ? body.activity.slice(0, 60) : [],
-    savedAt: new Date().toISOString(),
+  const incoming = withIds({ goal: body.goal ?? { title: "", detail: "" }, nodes: body.nodes, edges: body.edges });
+  const hasBase = typeof body.base === "number";
+  const base = hasBase ? recall(id, body.base as number) : null;
+
+  const out = await changeBoard(id, String(body.client ?? ""), (cur) => {
+    let g: Graph;
+    if (base) g = applyPatch(cur, diffGraph(base, incoming));
+    else if (!hasBase || body.base === (cur.rev ?? 0)) g = tidy(incoming);
+    else throw Object.assign(new Error("ผังถูกแก้จากที่อื่นระหว่างทาง และเซิร์ฟเวอร์จำฉบับที่คุณเริ่มแก้ไม่ได้แล้ว — โหลดผังใหม่แล้วลองอีกครั้ง"), { status: 409 });
+    return {
+      name: typeof body.name === "string" && body.name.trim() ? body.name.trim() : cur.name || "ไม่มีชื่อ",
+      ...g,
+      activity: mergeActivity(cur.activity ?? [], body.activity),
+    };
   });
-  return sendJson(res, 200, { ok: true, board: id });
+  return sendJson(res, 200, { ok: true, board: id, rev: out.rev });
+}
+
+/** Only what changed, merged over the newest version; answers with the merged map. */
+async function handleGraphPatch(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
+  const body = JSON.parse(await readBody(req)) as Partial<PatchRequest>;
+  const id = url.searchParams.get("board") || "";
+  if (!okId(id) || !(await readBoard(id))) {
+    return sendJson(res, 404, { error: "โปรเจคนี้ถูกลบไปแล้ว" } satisfies ApiError);
+  }
+  const patch = (body.patch && typeof body.patch === "object" ? body.patch : {}) as GraphPatch;
+  const out = await changeBoard(id, String(body.client ?? ""), (cur) => ({
+    ...applyPatch(cur, patch),
+    activity: mergeActivity(cur.activity ?? [], body.log),
+  }));
+  return sendJson(res, 200, out);
 }
 
 async function handleBoards(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
@@ -308,7 +488,8 @@ async function handleBoards(req: IncomingMessage, res: ServerResponse, url: URL)
     const body = JSON.parse((await readBody(req)) || "{}") as { name?: string };
     const name = (body.name || "").trim() || "โปรเจคใหม่";
     const fresh = newId();
-    await writeBoard(fresh, { name, ...EMPTY, savedAt: new Date().toISOString() });
+    await writeBoard(fresh, { name, ...EMPTY, savedAt: new Date().toISOString(), rev: 0 });
+    broadcast(null, "boards", {});
     return sendJson(res, 200, { id: fresh, name });
   }
 
@@ -320,7 +501,8 @@ async function handleBoards(req: IncomingMessage, res: ServerResponse, url: URL)
     const body = JSON.parse((await readBody(req)) || "{}") as { name?: string };
     const name = (body.name || "").trim();
     if (!name) return sendJson(res, 400, { error: "ต้องมีชื่อ" } satisfies ApiError);
-    await writeBoard(id, { ...board, name, savedAt: new Date().toISOString() });
+    await changeBoard(id, "", () => ({ name }));
+    broadcast(null, "boards", {});
     return sendJson(res, 200, { ok: true, name });
   }
 
@@ -328,7 +510,10 @@ async function handleBoards(req: IncomingMessage, res: ServerResponse, url: URL)
     if ((await listBoards()).length <= 1) {
       return sendJson(res, 400, { error: "เหลือโปรเจคเดียว ลบไม่ได้" } satisfies ApiError);
     }
-    await store.remove(id);
+    await withBoard(id, () => store.remove(id));
+    history.delete(id);
+    broadcast(id, "gone", {});
+    broadcast(null, "boards", {});
     return sendJson(res, 200, { ok: true });
   }
 
@@ -395,14 +580,18 @@ const server = createServer(async (req: IncomingMessage, res: ServerResponse) =>
         model: CLAUDE_MODEL || "(ค่าเริ่มต้นของ claude CLI)",
       } satisfies HealthResponse);
     }
-    if (p === "/api/boards" || p.startsWith("/api/boards/")) return handleBoards(req, res, url);
+    if (p === "/api/boards" || p.startsWith("/api/boards/")) return await handleBoards(req, res, url);
     if (p === "/api/graph" && req.method === "GET") {
       const id = await resolveBoard(url);
       const b = await readBoard(id);
-      return sendJson(res, 200, b ? { id, ...b } : { id });
+      if (b) remember(id, b);
+      return sendJson(res, 200, b ? { id, ...b, rev: b.rev ?? 0 } : { id });
     }
-    if (p === "/api/graph" && req.method === "PUT") return handleGraphPut(req, res, url);
-    if (p === "/api/ai" && req.method === "POST") return handleAi(req, res);
+    if (p === "/api/graph" && req.method === "PUT") return await handleGraphPut(req, res, url);
+    if (p === "/api/graph/patch" && req.method === "POST") return await handleGraphPatch(req, res, url);
+    if (p === "/api/events" && req.method === "GET") return await handleEvents(req, res, url);
+    if (p === "/api/presence" && req.method === "POST") return await handlePresence(req, res);
+    if (p === "/api/ai" && req.method === "POST") return await handleAi(req, res);
 
     if (p.startsWith("/api/")) return sendJson(res, 404, { error: "ไม่มี endpoint นี้" } satisfies ApiError);
     if (req.method !== "GET" && req.method !== "HEAD") {
@@ -411,6 +600,11 @@ const server = createServer(async (req: IncomingMessage, res: ServerResponse) =>
     return serveStatic(res, p);
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
+    const status = (e as { status?: number })?.status;
+    if (status) {
+      if (!res.writableEnded) sendJson(res, status, { error: msg } satisfies ApiError);
+      return;
+    }
     console.error("[server]", e);
     if (!res.writableEnded) sendJson(res, 500, { error: msg } satisfies ApiError);
   }
