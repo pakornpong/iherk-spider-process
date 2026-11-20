@@ -88,8 +88,10 @@ export interface ActivityItem {
   /** Epoch ms. */
   t: number;
   who: "me" | "ai";
-  /** Opaque viewer id from the `user` capability; "" outside claude.ai. */
+  /** Opaque viewer id from the `user` capability, or the browser's own id on the Node server. */
   uid: string;
+  /** Display name at the time, so the log still reads after that person has left. */
+  name?: string;
   text: string;
 }
 
@@ -98,6 +100,8 @@ export interface StoredGraph extends Graph {
   name: string;
   activity: ActivityItem[];
   savedAt: string;
+  /** Bumped on every write; a client sends the one it built on so the server can merge. */
+  rev?: number;
 }
 
 /** A row in the project switcher — enough to list projects without loading them. */
@@ -107,6 +111,26 @@ export interface BoardMeta {
   nodes: number;
   edges: number;
   savedAt: string;
+}
+
+/* ---------- several people at once ---------- */
+
+/** Someone with this board open right now. */
+export interface Peer {
+  /** One per browser tab. */
+  client: string;
+  name: string;
+  /** The node they have picked, if any. */
+  sel: string | null;
+}
+
+/** `POST /api/graph/patch` — only what changed since revision `base`. */
+export interface PatchRequest {
+  base: number;
+  client: string;
+  patch: import("./merge.ts").GraphPatch;
+  /** New activity lines, newest first. */
+  log?: ActivityItem[];
 }
 
 /* ---------- what Claude is asked to return ---------- */

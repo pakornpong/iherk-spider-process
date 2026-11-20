@@ -385,12 +385,17 @@ async function main() {
       const text = clip(args.note || note, 200, `AI แก้ผัง ${report.applied.length} อย่าง`);
 
       if (!args["dry-run"] && report.applied.length) {
-        // someone saved in between (a browser, another agent): start over rather than overwrite them
-        const now = await getBoard(boardId);
-        if (now.savedAt !== startedAt) throw new Error("ผังถูกแก้จากที่อื่นระหว่างทาง ยังไม่ได้บันทึก — รัน apply ใหม่อีกครั้ง");
+        // A server that numbers its versions merges our change over whatever others
+        // saved since we read (base = the revision we started from). An older one
+        // cannot, so there we stop rather than overwrite someone's work.
+        if (typeof g.rev !== "number") {
+          const now = await getBoard(boardId);
+          if (now.savedAt !== startedAt) throw new Error("ผังถูกแก้จากที่อื่นระหว่างทาง ยังไม่ได้บันทึก — รัน apply ใหม่อีกครั้ง");
+        }
         const activity = [{ t: Date.now(), who: "ai", uid: "", text }, ...(g.activity ?? [])].slice(0, ACTIVITY_MAX);
         await api("PUT", "/api/graph?board=" + encodeURIComponent(boardId), {
           name: g.name, goal: g.goal, nodes: g.nodes, edges: g.edges, activity,
+          ...(typeof g.rev === "number" ? { base: g.rev, client: "agent" } : {}),
         });
       }
       console.log(JSON.stringify({

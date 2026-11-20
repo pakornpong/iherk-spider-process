@@ -8,8 +8,12 @@ description: Read and edit Spider Process flow maps — the team's web app (loca
 Spider Process is a flow-map web app. Each **board** (project) holds one map: **nodes** (boxes)
 joined by **edges** (arrows), plus a **goal**. People drag things around in the browser at
 <http://localhost:4300>; you work on the very same data through its HTTP API. Every browser that
-has the board open picks your change up within about 3 seconds, so edits are live in front of
+has the board open picks your change up within a second, so edits are live in front of
 people — work carefully and tell the user what you changed.
+
+People may be editing the same board while you work. `apply` sends the revision it read, and the
+server merges your change field by field over whatever they saved meanwhile, so you never wipe
+their work and don't need to retry. Only the same field of the same node is "last save wins".
 
 Use the bundled CLI for everything. It reads the map in a form you can reason about, and it
 applies edits with the same rules the web page uses, so you never have to hand-craft the whole

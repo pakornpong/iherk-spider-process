@@ -19,6 +19,10 @@
   --fg:#fafafa; --fg-2:#b5b5b5; --fg-3:#888888;
   --accent:#ffffff; --accent-fg:#000000;
   --cyan:#3fd0f0; --amber:#f5a93f; --rose:#f2718f; --mint:#49d69a; --violet:#a597fa;
+  /* node border per kind */
+  --k-project:#f472b6; --k-module:#3fd0f0; --k-function:#a597fa;
+  --k-input:#2dd4bf; --k-output:#fb923c;
+  --k-start:#49d69a; --k-process:#60a5fa; --k-decision:#facc15; --k-gateway:#a3e635; --k-data:#d4a373; --k-end:#f2718f;
   --grid:rgba(255,255,255,.07);
   --shadow:0 18px 40px -20px rgba(0,0,0,.95);
   --r:10px;
@@ -34,6 +38,9 @@
     --fg:#0a0a0a; --fg-2:#4a4a4a; --fg-3:#737373;
     --accent:#0a0a0a; --accent-fg:#ffffff;
     --cyan:#0a7fa8; --amber:#a86a08; --rose:#c13a5e; --mint:#12855a; --violet:#5e49c9;
+    --k-project:#c0267a; --k-module:#0a7fa8; --k-function:#6d4fd8;
+    --k-input:#0f8a7e; --k-output:#c2570c;
+    --k-start:#12855a; --k-process:#2563eb; --k-decision:#a16207; --k-gateway:#4d7c0f; --k-data:#8a5a2b; --k-end:#c13a5e;
     --grid:rgba(0,0,0,.06);
     --shadow:0 14px 34px -22px rgba(0,0,0,.35);
     color-scheme:light;
@@ -45,6 +52,9 @@
   --fg:#0a0a0a; --fg-2:#4a4a4a; --fg-3:#737373;
   --accent:#0a0a0a; --accent-fg:#ffffff;
   --cyan:#0a7fa8; --amber:#a86a08; --rose:#c13a5e; --mint:#12855a; --violet:#5e49c9;
+  --k-project:#c0267a; --k-module:#0a7fa8; --k-function:#6d4fd8;
+  --k-input:#0f8a7e; --k-output:#c2570c;
+  --k-start:#12855a; --k-process:#2563eb; --k-decision:#a16207; --k-gateway:#4d7c0f; --k-data:#8a5a2b; --k-end:#c13a5e;
   --grid:rgba(0,0,0,.06);
   --shadow:0 14px 34px -22px rgba(0,0,0,.35);
   color-scheme:light;
@@ -98,6 +108,14 @@ button,input,select,textarea{font:inherit;color:inherit}
   border:1px solid var(--line);border-radius:999px;padding:4px 10px;white-space:nowrap;
 }
 .pill .dot{width:6px;height:6px;border-radius:50%;background:var(--fg-3)}
+/* who else has this board open: one round chip each, yours last */
+.peers{display:flex;align-items:center;padding-left:4px}
+.peer{width:26px;height:26px;border-radius:50%;display:grid;place-items:center;flex:none;
+  font-size:11px;font-weight:700;color:#fff;border:2px solid var(--bg-2);margin-left:-6px;cursor:default;padding:0}
+.peer.me{cursor:pointer;outline:1px dashed var(--fg-3);outline-offset:1px}
+.peer.more{background:var(--bg-4);color:var(--fg-2)}
+.peer-ring{fill:none;stroke-width:2.5;stroke-dasharray:6 4;vector-effect:non-scaling-stroke;pointer-events:none}
+.peer-tag{font-size:11px;font-weight:700;fill:#fff;pointer-events:none}
 .pill.live .dot{background:var(--mint)}
 .pill.local .dot{background:var(--amber)}
 
@@ -230,7 +248,7 @@ textarea.ask-box::placeholder{color:var(--fg-3)}
 
 .node{cursor:grab}
 .node.dragging{cursor:grabbing}
-.node .shape{stroke-width:1.5;transition:stroke .14s}
+.node .shape{stroke-width:1.8;transition:stroke .14s}
 .node .title{font-family:var(--ff-ui);font-size:12.5px;font-weight:600;fill:var(--fg);pointer-events:none}
 .node .sub{font-family:var(--ff-mono);font-size:9.5px;fill:var(--fg-3);pointer-events:none;letter-spacing:.04em}
 .node .outside{font-family:var(--ff-ui);font-size:11.5px;font-weight:600;fill:var(--fg);pointer-events:none}
@@ -402,6 +420,7 @@ hr.div{border:0;border-top:1px solid var(--line);margin:14px 0}
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M10 3.5 13.5 7 10 10.5"/><path d="M13.5 7H7a4 4 0 0 0 0 8h3"/></svg>
       </button>
       <button class="btn icon" id="btnTheme" type="button" title="ธีม"></button>
+      <div class="peers" id="peers" hidden></div>
       <span class="pill" id="syncPill"><span class="dot"></span><span id="syncTxt">กำลังเชื่อมต่อ</span></span>
     </div>
   </header>
@@ -476,6 +495,7 @@ hr.div{border:0;border-top:1px solid var(--line);margin:14px 0}
       <div class="legend" aria-hidden="true">
         <div class="row"><svg width="26" height="10" viewBox="0 0 26 10"><path d="M1 5h18" stroke="var(--fg-3)" stroke-width="2" fill="none"/><path d="M19 1.5 24 5l-5 3.5z" fill="var(--fg-3)"/></svg> หัวลูกศร = ทิศที่งานไหลไป</div>
         <div class="row"><svg width="26" height="12" viewBox="0 0 26 12"><rect x="1" y="2" width="11" height="8" rx="2" fill="none" stroke="var(--fg-3)" stroke-width="1.4"/><path d="M15 6 20 2v8z" fill="none" stroke="var(--fg-3)" stroke-width="1.4"/></svg> กล่อง = งาน · ข้าวหลามตัด = ตัดสินใจ</div>
+        <div class="row">สีกรอบ = ชนิดของจุด · แถบซ้าย = สถานะ</div>
         <div class="row">ชี้ที่จุดไหน เส้นของจุดนั้นจะเด่นขึ้น</div>
         <div class="row">คลิกเส้น แล้วลากวงกลมปลายเส้น เพื่อย้ายจุดเชื่อม</div>
         <div class="row">เลื่อนจอ: สกรอลล์ หรือกด Space ค้างแล้วลาก</div>
@@ -515,6 +535,104 @@ hr.div{border:0;border-top:1px solid var(--line);margin:14px 0}
 <script>
 "use strict";
 (() => {
+  // src/shared/merge.ts
+  var same = (a, b) => a === b || JSON.stringify(a) === JSON.stringify(b);
+  function diffList(before, after) {
+    const old = new Map(before.map((x) => [x.id, x]));
+    const now = new Map(after.map((x) => [x.id, x]));
+    const out = {};
+    for (const [id, b] of now) {
+      const a = old.get(id);
+      if (!a) {
+        (out.add ??= []).push(b);
+        continue;
+      }
+      const set = {};
+      const unset = [];
+      const ra = a, rb = b;
+      for (const k of Object.keys(rb)) if (rb[k] !== void 0 && !same(ra[k], rb[k])) set[k] = rb[k];
+      for (const k of Object.keys(ra)) if (ra[k] !== void 0 && rb[k] === void 0) unset.push(k);
+      if (Object.keys(set).length || unset.length) {
+        const c = { id };
+        if (Object.keys(set).length) c.set = set;
+        if (unset.length) c.unset = unset;
+        (out.change ??= []).push(c);
+      }
+    }
+    for (const id of old.keys()) if (!now.has(id)) (out.remove ??= []).push(id);
+    return out.add || out.change || out.remove ? out : void 0;
+  }
+  function diffGraph(before, after) {
+    const p = {};
+    const goal = {};
+    if ((before.goal?.title ?? "") !== (after.goal?.title ?? "")) goal.title = after.goal?.title ?? "";
+    if ((before.goal?.detail ?? "") !== (after.goal?.detail ?? "")) goal.detail = after.goal?.detail ?? "";
+    if (Object.keys(goal).length) p.goal = goal;
+    const n = diffList(before.nodes ?? [], after.nodes ?? []);
+    if (n) p.nodes = n;
+    const e = diffList(before.edges ?? [], after.edges ?? []);
+    if (e) p.edges = e;
+    return p;
+  }
+  var isEmptyPatch = (p) => !p || !p.goal && !p.nodes && !p.edges;
+  var BAD_KEYS = /* @__PURE__ */ new Set(["__proto__", "constructor", "prototype", "id"]);
+  function applyList(list, p, sameAs) {
+    if (!p) return list;
+    let out = list;
+    if (Array.isArray(p.remove) && p.remove.length) {
+      const gone = new Set(p.remove);
+      out = out.filter((x) => !gone.has(x.id));
+    }
+    const byId = new Map(out.map((x) => [x.id, x]));
+    for (const c of Array.isArray(p.change) ? p.change : []) {
+      const cur = c && byId.get(c.id);
+      if (!cur) continue;
+      if (c.set && typeof c.set === "object") {
+        for (const [k, v] of Object.entries(c.set)) if (!BAD_KEYS.has(k)) cur[k] = v;
+      }
+      for (const k of Array.isArray(c.unset) ? c.unset : []) if (!BAD_KEYS.has(k)) delete cur[k];
+    }
+    for (const x of Array.isArray(p.add) ? p.add : []) {
+      if (!x || typeof x !== "object" || typeof x.id !== "string") continue;
+      const cur = byId.get(x.id);
+      if (cur) {
+        for (const [k, v] of Object.entries(x)) if (!BAD_KEYS.has(k)) cur[k] = v;
+        continue;
+      }
+      if (sameAs && out.some((y) => sameAs(y, x))) continue;
+      const fresh = { ...x };
+      out.push(fresh);
+      byId.set(fresh.id, fresh);
+    }
+    return out;
+  }
+  function applyPatch(g, p) {
+    const next = JSON.parse(JSON.stringify({
+      goal: g.goal ?? { title: "", detail: "" },
+      nodes: g.nodes ?? [],
+      edges: g.edges ?? []
+    }));
+    if (!p) return next;
+    if (p.goal && typeof p.goal === "object") {
+      if (typeof p.goal.title === "string") next.goal.title = p.goal.title;
+      if (typeof p.goal.detail === "string") next.goal.detail = p.goal.detail;
+    }
+    next.nodes = applyList(next.nodes, p.nodes);
+    next.edges = applyList(
+      next.edges,
+      p.edges,
+      (a, b) => a.from === b.from && a.to === b.to && (a.parent ?? null) === (b.parent ?? null)
+    );
+    return tidy(next);
+  }
+  function tidy(g) {
+    const ids = new Set(g.nodes.map((n) => n.id));
+    for (const n of g.nodes) if (n.parent && !ids.has(n.parent)) delete n.parent;
+    g.edges = g.edges.filter((e) => ids.has(e.from) && ids.has(e.to));
+    for (const e of g.edges) if (e.parent && !ids.has(e.parent)) delete e.parent;
+    return g;
+  }
+
   // src/app/main.ts
   var KINDS = {
     project: { label: "โปรเจค", w: 216, h: 76, shape: "rect", hue: "violet" },
@@ -537,6 +655,7 @@ hr.div{border:0;border-top:1px solid var(--line);margin:14px 0}
     done: { label: "เสร็จแล้ว", hue: "mint" }
   };
   var EDGE_HUES = ["cyan", "amber", "mint", "violet", "rose"];
+  var HUE_LABELS = { cyan: "ฟ้า", amber: "ส้ม", mint: "เขียว", violet: "ม่วง", rose: "ชมพู" };
   var COLW = 262;
   var ROWH = 118;
   var isKind = (v) => typeof v === "string" && v in KINDS;
@@ -623,6 +742,14 @@ hr.div{border:0;border-top:1px solid var(--line);margin:14px 0}
   var myName = "";
   var activity = [];
   var nameCache = /* @__PURE__ */ new Map();
+  var baseRev = 0;
+  var pendingLog = [];
+  var peers = [];
+  var events = null;
+  var holdInspector = false;
+  var sentSel = null;
+  var ME_KEY = "spider-process:me";
+  var NAME_KEY = "spider-process:name";
   function kindOf(n) {
     return KINDS[n.kind] ?? KINDS.process;
   }
@@ -906,7 +1033,7 @@ hr.div{border:0;border-top:1px solid var(--line);margin:14px 0}
       }
     }
   }
-  function tidy(pts) {
+  function tidy2(pts) {
     const out = [];
     for (const p of pts) {
       const last = out[out.length - 1];
@@ -956,7 +1083,7 @@ hr.div{border:0;border-top:1px solid var(--line);margin:14px 0}
       pts.push({ x: P1.x, y: P2.y });
     }
     pts.push(P2, E);
-    return tidy(pts);
+    return tidy2(pts);
   }
   function roundedPath(pts, r) {
     const first = pts[0];
@@ -1074,6 +1201,9 @@ hr.div{border:0;border-top:1px solid var(--line);margin:14px 0}
   function statusColor(s) {
     return "var(--" + (STATUSES[s] ?? STATUSES.todo).hue + ")";
   }
+  function kindColor(k) {
+    return "var(--k-" + (k in KINDS ? k : "process") + ")";
+  }
   function statusIcon(status, cx, cy, size) {
     const s = size / 2;
     const col = statusColor(status);
@@ -1131,7 +1261,7 @@ hr.div{border:0;border-top:1px solid var(--line);margin:14px 0}
     applyView();
     $("emptyState").hidden = !loaded || scopeNodes().length > 0 || currentParent !== null;
     renderList();
-    renderInspector();
+    if (!holdInspector) renderInspector();
     renderGoalLine();
     renderCrumbs();
   }
@@ -1192,7 +1322,8 @@ hr.div{border:0;border-top:1px solid var(--line);margin:14px 0}
         if (isHandle(ev.relatedTarget)) return;
         if (hoverEdge === e.id) setHoverEdge(null);
       });
-      hit.addEventListener("click", (ev) => {
+      hit.addEventListener("pointerdown", (ev) => {
+        if (spaceHeld || ev.button !== 0) return;
         ev.stopPropagation();
         selectEdge(e.id);
       });
@@ -1280,6 +1411,7 @@ hr.div{border:0;border-top:1px solid var(--line);margin:14px 0}
       if (pickedNodes.has(n.id)) g.classList.add("sel");
       if (rel && !rel.set.has(n.id)) g.classList.add("dim");
       const sc = statusColor(n.status);
+      const kc = kindColor(n.kind);
       const w = k.w, h = k.h;
       const inside = k.shape === "rect" || k.shape === "pill" || k.shape === "doc";
       if (inside) {
@@ -1291,7 +1423,7 @@ hr.div{border:0;border-top:1px solid var(--line);margin:14px 0}
           height: h,
           rx: k.shape === "pill" ? h / 2 : 10,
           fill: "var(--bg-3)",
-          stroke: sc
+          stroke: kc
         }));
         g.appendChild(el("rect", {
           x: -w / 2,
@@ -1315,14 +1447,14 @@ hr.div{border:0;border-top:1px solid var(--line);margin:14px 0}
           class: "shape",
           d: `M 0 ${-h / 2} L ${w / 2} 0 L 0 ${h / 2} L ${-w / 2} 0 Z`,
           fill: "var(--bg-3)",
-          stroke: sc
+          stroke: kc
         }));
       } else {
-        g.appendChild(el("circle", { class: "shape", r: w / 2, fill: "var(--bg-3)", stroke: sc }));
+        g.appendChild(el("circle", { class: "shape", r: w / 2, fill: "var(--bg-3)", stroke: kc }));
         const r2 = w / 2 * 0.62;
         g.appendChild(el("path", {
           d: `M ${-r2} ${-r2} L ${r2} ${r2} M ${r2} ${-r2} L ${-r2} ${r2}`,
-          stroke: sc,
+          stroke: kc,
           "stroke-width": "1.6",
           fill: "none",
           opacity: ".75"
@@ -1374,6 +1506,29 @@ hr.div{border:0;border-top:1px solid var(--line);margin:14px 0}
           height: h + 10,
           rx: k.shape === "pill" ? (h + 10) / 2 : 14
         }));
+      }
+      const watchers = peers.filter((p) => p.sel === n.id);
+      if (watchers.length) {
+        const c = peerColor(watchers[0].client);
+        const pad = 10;
+        g.appendChild(k.shape === "diamond" ? el("path", { class: "peer-ring", stroke: c, d: `M 0 ${-h / 2 - pad - 3} L ${w / 2 + pad + 3} 0 L 0 ${h / 2 + pad + 3} L ${-w / 2 - pad - 3} 0 Z` }) : k.shape === "gate" ? el("circle", { class: "peer-ring", stroke: c, r: w / 2 + pad }) : el("rect", {
+          class: "peer-ring",
+          stroke: c,
+          x: -w / 2 - pad,
+          y: -h / 2 - pad,
+          width: w + pad * 2,
+          height: h + pad * 2,
+          rx: k.shape === "pill" ? (h + pad * 2) / 2 : 16
+        }));
+        const label = watchers.map((p) => p.name || "ไม่ระบุชื่อ").join(", ");
+        const tw = Math.min(220, label.length * 7 + 14);
+        const top = (k.shape === "rect" || k.shape === "doc" ? -h / 2 - pad : -h / 2 - pad - 4) - 18;
+        const tag = el("g", { transform: `translate(${-w / 2 - pad} ${top})` });
+        tag.appendChild(el("rect", { width: tw, height: 18, rx: 5, fill: c }));
+        const tt = el("text", { class: "peer-tag", x: 7, y: 13 });
+        tt.textContent = label;
+        tag.appendChild(tt);
+        g.appendChild(tag);
       }
       const port = el("g", { class: "port" });
       port.appendChild(el("circle", { cx: w / 2 + 10, cy: 0, r: 7, fill: "var(--bg-2)", stroke: "var(--accent)", "stroke-width": "1.5" }));
@@ -1441,6 +1596,7 @@ hr.div{border:0;border-top:1px solid var(--line);margin:14px 0}
       const kd = document.createElement("span");
       kd.className = "kd";
       kd.textContent = KINDS[n.kind].label;
+      kd.style.color = kd.style.borderColor = kindColor(n.kind);
       b.append(sw, t, kd);
       b.addEventListener("click", () => {
         select(n.id);
@@ -1479,6 +1635,10 @@ hr.div{border:0;border-top:1px solid var(--line);margin:14px 0}
     });
   }
   function renderInspector() {
+    if (backend && selected !== sentSel) {
+      sentSel = selected;
+      sendPresence();
+    }
     const box = $("inspectorBody");
     const n = nodeById(selected);
     box.textContent = "";
@@ -1760,6 +1920,43 @@ hr.div{border:0;border-top:1px solid var(--line);margin:14px 0}
       e.label = v.trim();
       commit("แก้เงื่อนไขเส้น " + a.title + " → " + b.title);
     }, "เช่น ผ่าน / ไม่ผ่าน")));
+    const hues = document.createElement("div");
+    hues.className = "seg";
+    const picked = e.hue && EDGE_HUES.includes(e.hue) ? e.hue : null;
+    const hueBtn = (label, swatch, on, apply, title) => {
+      const b2 = document.createElement("button");
+      b2.type = "button";
+      b2.setAttribute("aria-pressed", String(on));
+      if (on) b2.style.color = "var(--" + swatch + ")";
+      if (title) b2.title = title;
+      const sw = document.createElement("span");
+      sw.className = "sw";
+      sw.style.background = "var(--" + swatch + ")";
+      b2.append(sw, document.createTextNode(label));
+      b2.addEventListener("click", () => {
+        if (!on) {
+          pushUndo();
+          apply();
+        }
+      });
+      hues.appendChild(b2);
+    };
+    const auto = (() => {
+      const t = { ...e };
+      delete t.hue;
+      return hueForEdge(t);
+    })();
+    hueBtn("อัตโนมัติ", auto, !picked, () => {
+      delete e.hue;
+      commit("ให้สีเส้น " + a.title + " → " + b.title + " เลือกเอง");
+    }, "แอปเลือกสีให้ ไล่ตามจุดต้นทาง เส้นที่แยกออกจากจุดเดียวกันจะได้สีต่างกัน");
+    for (const h2 of EDGE_HUES) {
+      hueBtn(HUE_LABELS[h2], h2, picked === h2, () => {
+        e.hue = h2;
+        commit("เปลี่ยนสีเส้น " + a.title + " → " + b.title + " เป็น" + HUE_LABELS[h2]);
+      });
+    }
+    frag.appendChild(field("สีเส้น", hues));
     const custom = !!(e.fromSide || e.toSide);
     const note = document.createElement("p");
     note.className = "empty-note";
@@ -2060,6 +2257,7 @@ hr.div{border:0;border-top:1px solid var(--line);margin:14px 0}
     saveTimer = setTimeout(() => void doSave(), 420);
   }
   async function doSave() {
+    if (backend) return saveToServer();
     const str = JSON.stringify({ goal: G.goal, nodes: G.nodes, edges: G.edges });
     if (str === lastSaved) {
       dirty = false;
@@ -2071,23 +2269,7 @@ hr.div{border:0;border-top:1px solid var(--line);margin:14px 0}
     }
     saving = true;
     try {
-      if (backend) {
-        const r = await fetch("api/graph" + (boardId ? "?board=" + encodeURIComponent(boardId) : ""), {
-          method: "PUT",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ name: boardName, goal: G.goal, nodes: G.nodes, edges: G.edges, activity })
-        });
-        if (r.status === 404) {
-          boardId = null;
-          lastSaved = "";
-          setSync("", "โปรเจคนี้ถูกลบไปแล้ว");
-          await loadBoards();
-          await pullGraph(true);
-          return;
-        }
-        if (!r.ok) throw new Error("HTTP " + r.status);
-        setSync("live", "บันทึกลงเซิร์ฟเวอร์แล้ว");
-      } else if (db && !readOnly) {
+      if (db && !readOnly) {
         await db.doc("graph/main").set({ goal: G.goal, nodes: G.nodes, edges: G.edges, by: CLIENT, at: Date.now() });
         setSync("live", "ซิงก์แล้ว");
       } else {
@@ -2115,14 +2297,151 @@ hr.div{border:0;border-top:1px solid var(--line);margin:14px 0}
       }
     }
   }
+  var EMPTY_GRAPH = JSON.stringify({ goal: { title: "", detail: "" }, nodes: [], edges: [] });
+  async function saveToServer() {
+    if (!boardId) return;
+    if (saving) {
+      pendingSave = true;
+      return;
+    }
+    const sent = snapshot();
+    const patch2 = diffGraph(JSON.parse(lastSaved || EMPTY_GRAPH), JSON.parse(sent));
+    const log = pendingLog;
+    if (isEmptyPatch(patch2) && !log.length) {
+      dirty = false;
+      return;
+    }
+    pendingLog = [];
+    saving = true;
+    let failed = false;
+    try {
+      const r = await fetch("api/graph/patch?board=" + encodeURIComponent(boardId), {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ base: baseRev, client: CLIENT, patch: patch2, log })
+      });
+      if (r.status === 404) {
+        const why = (await r.json().catch(() => null))?.error ?? "";
+        if (why.includes("ถูกลบ")) {
+          failed = true;
+          setTimeout(() => void boardGone(), 0);
+          return;
+        }
+        await legacyPut();
+        lastSaved = sent;
+        setSync("live", "บันทึกแล้ว (เซิร์ฟเวอร์รุ่นเก่า — แก้พร้อมกันยังไม่ได้)");
+        return;
+      }
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      adoptServer(await r.json(), sent);
+      setSync("live", "บันทึกแล้ว");
+    } catch {
+      failed = true;
+      pendingLog = [...log, ...pendingLog];
+      setSync("", "ยังบันทึกไม่สำเร็จ — จะลองใหม่");
+      if (saveTimer) clearTimeout(saveTimer);
+      saveTimer = setTimeout(() => void doSave(), 3e3);
+    } finally {
+      saving = false;
+      if (!failed) {
+        if (pendingSave || pendingLog.length || snapshot() !== lastSaved) {
+          pendingSave = false;
+          scheduleSave();
+        } else dirty = false;
+      }
+    }
+  }
+  async function legacyPut() {
+    const r = await fetch("api/graph?board=" + encodeURIComponent(boardId ?? ""), {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: boardName, goal: G.goal, nodes: G.nodes, edges: G.edges, activity: activity.slice(0, 60) })
+    });
+    if (!r.ok) throw new Error("HTTP " + r.status);
+  }
+  async function boardGone() {
+    setSync("", "โปรเจคนี้ถูกลบไปแล้ว");
+    try {
+      localStorage.removeItem(LAST_BOARD);
+    } catch {
+    }
+    await openBoard("");
+  }
+  function adoptServer(j, known) {
+    adoptMeta(j);
+    const server = normalizeGraph(j);
+    const base = JSON.parse(known || EMPTY_GRAPH);
+    const remote = diffGraph(base, server);
+    lastSaved = JSON.stringify(server);
+    if (isEmptyPatch(remote)) return;
+    const pending = diffGraph(base, JSON.parse(snapshot()));
+    const rebase = (s) => JSON.stringify(applyPatch(JSON.parse(s), remote));
+    undoStack = undoStack.map(rebase);
+    redoStack = redoStack.map(rebase);
+    reconcileInto(isEmptyPatch(pending) ? server : applyPatch(server, pending));
+    if (!isEmptyPatch(pending)) scheduleSave();
+    renderRemote();
+  }
+  function adoptMeta(j) {
+    if (typeof j.id === "string") boardId = j.id;
+    if (typeof j.rev === "number") baseRev = j.rev;
+    if (typeof j.name === "string" && j.name !== boardName) {
+      boardName = j.name;
+      const f = $("boardName");
+      if (document.activeElement !== f) f.value = boardName;
+    }
+    if (Array.isArray(j.activity)) {
+      const next = [...pendingLog, ...j.activity].slice(0, 60);
+      if (JSON.stringify(next) !== JSON.stringify(activity)) {
+        activity = next;
+        renderLog();
+      }
+    }
+  }
+  function reconcileInto(next) {
+    const keep = (old, fresh) => {
+      const byId = new Map(old.map((x) => [x.id, x]));
+      return fresh.map((f) => {
+        const o = byId.get(f.id);
+        if (!o) return f;
+        for (const k of Object.keys(o)) if (!(k in f)) delete o[k];
+        Object.assign(o, f);
+        return o;
+      });
+    };
+    G.goal.title = next.goal.title;
+    G.goal.detail = next.goal.detail;
+    G.nodes = keep(G.nodes, next.nodes);
+    G.edges = keep(G.edges, next.edges);
+    for (const id of [...pickedNodes]) if (!nodeById(id)) pickedNodes.delete(id);
+    selected = pickedNodes.size === 1 ? pickedNodes.values().next().value ?? null : null;
+    if (selectedEdge && !G.edges.some((e) => e.id === selectedEdge)) selectedEdge = null;
+    if (hoverNode && !nodeById(hoverNode)) hoverNode = null;
+    if (currentParent && !nodeById(currentParent)) currentParent = null;
+  }
+  function renderRemote() {
+    const a = document.activeElement;
+    holdInspector = a instanceof HTMLElement && $("inspectorBody").contains(a) && (a.tagName === "INPUT" || a.tagName === "TEXTAREA" || a.tagName === "SELECT");
+    try {
+      render();
+    } finally {
+      holdInspector = false;
+    }
+    const gt = $("goalTitle"), gd = $("goalDetail");
+    if (document.activeElement !== gt) gt.value = G.goal.title || "";
+    if (document.activeElement !== gd) gd.value = G.goal.detail || "";
+    syncUndoButtons();
+  }
   function setSync(cls, text) {
     $("syncPill").className = "pill" + (cls ? " " + cls : "");
     $("syncTxt").textContent = text;
   }
   var logTimer = null;
   function addLog(text, who) {
-    activity.unshift({ t: Date.now(), who, uid: myId ?? "", text });
+    const item = { t: Date.now(), who, uid: myId ?? "", ...myName ? { name: myName } : {}, text };
+    activity.unshift(item);
     if (activity.length > 60) activity.length = 60;
+    if (backend) pendingLog.unshift(item);
     renderLog();
     if (logTimer) clearTimeout(logTimer);
     logTimer = setTimeout(() => {
@@ -2148,7 +2467,7 @@ hr.div{border:0;border-top:1px solid var(--line);margin:14px 0}
       t.className = "txt";
       t.appendChild(document.createTextNode(a.text));
       const s = document.createElement("span");
-      s.textContent = (a.who === "ai" ? "Claude" : nameFor(a.uid)) + " · " + timeAgo(a.t);
+      s.textContent = (a.who === "ai" ? "Claude" : a.uid && a.uid === myId ? myName || "คุณ" : a.name || nameFor(a.uid)) + " · " + timeAgo(a.t);
       t.appendChild(s);
       li.append(w, t);
       ul.appendChild(li);
@@ -2761,38 +3080,34 @@ ${OPS_SPEC}`;
       n.pinned = true;
     }
   }
+  function normalizeGraph(data) {
+    return tidy({
+      goal: { title: data?.goal?.title ?? "", detail: data?.goal?.detail ?? "" },
+      nodes: Array.isArray(data?.nodes) ? data.nodes.map((n) => ({
+        x: 0,
+        y: 0,
+        pinned: false,
+        title: "",
+        detail: "",
+        owner: "",
+        status: "todo",
+        kind: "process",
+        ...n
+      })) : [],
+      // an id made up from the ends, so every browser makes up the same one
+      edges: Array.isArray(data?.edges) ? data.edges.map((e) => ({ id: "e_" + e.from + "_" + e.to, label: "", ...e })) : []
+    });
+  }
   function loadInto(data, fromRemote) {
-    G.goal = data?.goal ?? { title: "", detail: "" };
-    G.nodes = Array.isArray(data?.nodes) ? data.nodes.map((n) => ({
-      x: 0,
-      y: 0,
-      pinned: false,
-      title: "",
-      detail: "",
-      owner: "",
-      status: "todo",
-      kind: "process",
-      ...n
-    })) : [];
-    G.edges = Array.isArray(data?.edges) ? data.edges.map((e) => ({ id: uid("e"), label: "", ...e })) : [];
-    const present = new Set(G.nodes.map((n) => n.id));
-    let rescued = 0;
-    for (const n of G.nodes) {
-      if (n.parent && !present.has(n.parent)) {
-        delete n.parent;
-        rescued++;
-      }
-    }
-    if (rescued) {
-      const live = new Set(G.nodes.map((n) => n.id));
-      for (const e of G.edges) if (e.parent && !live.has(e.parent)) delete e.parent;
-      console.warn(`[spider] ย้าย ${rescued} จุดที่ค้างอยู่ในกล่องที่ถูกลบ กลับขึ้นชั้นบนสุด`);
-    }
+    const g = normalizeGraph(data);
+    G.goal = g.goal;
+    G.nodes = g.nodes;
+    G.edges = g.edges;
+    lastSaved = JSON.stringify(g);
     if (G.nodes.length && !G.nodes.some((n) => n.pinned)) autoLayout();
     if (selected && !nodeById(selected)) selected = null;
     $("goalTitle").value = G.goal.title || "";
     $("goalDetail").value = G.goal.detail || "";
-    lastSaved = JSON.stringify({ goal: G.goal, nodes: G.nodes, edges: G.edges });
     loaded = true;
     render();
     if (!fromRemote) fitStart();
@@ -3126,9 +3441,126 @@ ${OPS_SPEC}`;
       boardId = localStorage.getItem(LAST_BOARD);
     } catch {
     }
+    loadIdentity();
     await pullGraph(true);
+    openEvents();
     await loadBoards();
-    setInterval(() => void pullGraph(false), 3e3);
+    setInterval(() => {
+      if (events?.readyState !== EventSource.OPEN) void pullGraph(false);
+    }, 3e3);
+    setInterval(() => void pullGraph(false), 3e4);
+  }
+  function loadIdentity() {
+    try {
+      myId = localStorage.getItem(ME_KEY);
+      if (!myId) {
+        myId = uid("u");
+        localStorage.setItem(ME_KEY, myId);
+      }
+      myName = localStorage.getItem(NAME_KEY) ?? "";
+    } catch {
+      myId = myId ?? uid("u");
+    }
+    if (!myName) {
+      myName = "ผู้ใช้ " + (myId ?? "").slice(-3).toUpperCase();
+      try {
+        localStorage.setItem(NAME_KEY, myName);
+      } catch {
+      }
+    }
+  }
+  function renameMe() {
+    const v = window.prompt("ชื่อที่คนอื่นจะเห็น", myName)?.trim();
+    if (!v) return;
+    myName = v.slice(0, 40);
+    try {
+      localStorage.setItem(NAME_KEY, myName);
+    } catch {
+    }
+    renderPeers();
+    renderLog();
+    sendPresence();
+  }
+  function openEvents() {
+    events?.close();
+    events = null;
+    peers = [];
+    renderPeers();
+    if (!boardId) return;
+    const es = new EventSource("api/events?board=" + encodeURIComponent(boardId) + "&client=" + encodeURIComponent(CLIENT));
+    events = es;
+    es.addEventListener("open", () => {
+      sentSel = selected;
+      sendPresence(true);
+      void pullGraph(false);
+    });
+    es.addEventListener("change", (ev) => {
+      const d = JSON.parse(ev.data);
+      if (d.by !== CLIENT && d.rev > baseRev) void pullGraph(false);
+    });
+    es.addEventListener("presence", (ev) => {
+      peers = JSON.parse(ev.data).filter((p) => p.client !== CLIENT);
+      renderPeers();
+      renderNodes();
+    });
+    es.addEventListener("boards", () => void loadBoards());
+    es.addEventListener("gone", () => void boardGone());
+    es.addEventListener("error", () => {
+      if (es.readyState === EventSource.CONNECTING) setSync("", "กำลังต่อใหม่");
+    });
+  }
+  var presenceTimer = null;
+  function sendPresence(now = false) {
+    if (!backend || !events) return;
+    if (presenceTimer) clearTimeout(presenceTimer);
+    presenceTimer = setTimeout(() => {
+      void fetch("api/presence", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ client: CLIENT, name: myName, sel: selected })
+      }).catch(() => {
+      });
+    }, now ? 0 : 150);
+  }
+  var PEER_COLORS = ["#e5484d", "#f76b15", "#30a46c", "#0090ff", "#8e4ec6", "#d6409f", "#12a594", "#978365"];
+  function peerColor(client) {
+    let h = 0;
+    for (const ch of client) h = h * 31 + ch.charCodeAt(0) >>> 0;
+    return PEER_COLORS[h % PEER_COLORS.length];
+  }
+  function initial(name) {
+    return Array.from(name.trim().replace(/^[เแโใไ]/, ""))[0]?.toUpperCase() ?? "?";
+  }
+  function renderPeers() {
+    const box = $("peers");
+    box.textContent = "";
+    box.hidden = !backend;
+    if (!backend) return;
+    const shown = peers.slice(0, 5);
+    for (const p of shown) {
+      const c = document.createElement("span");
+      c.className = "peer";
+      c.style.background = peerColor(p.client);
+      c.textContent = initial(p.name);
+      const n = p.sel ? nodeById(p.sel) : null;
+      c.title = (p.name || "ไม่ระบุชื่อ") + (n ? " · กำลังดู “" + (n.title || "จุดหนึ่ง") + "”" : " · เปิดผังนี้อยู่");
+      box.appendChild(c);
+    }
+    if (peers.length > shown.length) {
+      const more = document.createElement("span");
+      more.className = "peer more";
+      more.textContent = "+" + (peers.length - shown.length);
+      more.title = peers.slice(shown.length).map((p) => p.name || "ไม่ระบุชื่อ").join(", ");
+      box.appendChild(more);
+    }
+    const me = document.createElement("button");
+    me.type = "button";
+    me.className = "peer me";
+    me.style.background = peerColor(CLIENT);
+    me.textContent = initial(myName);
+    me.title = "คุณ: " + myName + " — คลิกเพื่อเปลี่ยนชื่อ" + (peers.length ? " · กำลังแก้ร่วมกัน " + (peers.length + 1) + " คน" : "");
+    me.addEventListener("click", renameMe);
+    box.appendChild(me);
   }
   async function loadBoards() {
     try {
@@ -3165,14 +3597,28 @@ ${OPS_SPEC}`;
     setPicked([]);
     selectedEdge = null;
     activity = [];
+    pendingLog = [];
     lastSaved = "";
+    baseRev = 0;
     dirty = false;
     loaded = false;
+    if (saveTimer) {
+      clearTimeout(saveTimer);
+      saveTimer = null;
+    }
     await pullGraph(true);
+    openEvents();
     await loadBoards();
   }
   async function pullGraph(first) {
-    if (dirty || saving || drag || link) return;
+    if (!first) {
+      if (saving || drag || link) return;
+      if (dirty) {
+        if (saveTimer) clearTimeout(saveTimer);
+        void doSave();
+        return;
+      }
+    }
     let j = null;
     try {
       const q = boardId ? "?board=" + encodeURIComponent(boardId) : "";
@@ -3186,7 +3632,7 @@ ${OPS_SPEC}`;
       }
       return;
     }
-    setSync("live", "ต่อเซิร์ฟเวอร์แล้ว");
+    if (!saving) setSync("live", "ต่อเซิร์ฟเวอร์แล้ว");
     if (!j) {
       if (first) {
         loaded = true;
@@ -3194,25 +3640,13 @@ ${OPS_SPEC}`;
       }
       return;
     }
-    if (typeof j.id === "string") boardId = j.id;
-    if (typeof j.name === "string" && j.name !== boardName) {
-      boardName = j.name;
-      $("boardName").value = boardName;
-    }
-    if (Array.isArray(j.activity) && JSON.stringify(j.activity) !== JSON.stringify(activity)) {
-      activity = j.activity;
-      renderLog();
-    }
-    const incoming = JSON.stringify({ goal: j.goal, nodes: j.nodes ?? [], edges: j.edges ?? [] });
-    if (incoming === lastSaved) {
-      if (!loaded) {
-        loaded = true;
-        render();
-      }
+    if (first || !loaded) {
+      adoptMeta(j);
+      loadInto(j, loaded);
       return;
     }
-    loadInto(j, loaded);
-    lastSaved = incoming;
+    if (saving || typeof j.rev === "number" && j.rev <= baseRev) return;
+    adoptServer(j, lastSaved);
   }
   function loadLocal() {
     let local = null;

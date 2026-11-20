@@ -4,8 +4,9 @@
 
 import type {
   ActivityItem, AiResponse, BoardMeta, EdgeHue, EdgeSide as Side, FlowEdge, FlowNode,
-  Graph, GraphInput, HealthResponse, NodeKind, NodeStatus, Op, StoredGraph,
+  Graph, GraphInput, HealthResponse, NodeKind, NodeStatus, Op, PatchRequest, Peer, StoredGraph,
 } from "../shared/types.ts";
+import { applyPatch, diffGraph, isEmptyPatch, tidy as tidyGraph, type GraphPatch } from "../shared/merge.ts";
 
 /* ---------- the bits of window.claude this page uses ---------- */
 
@@ -60,6 +61,7 @@ const STATUSES: Record<NodeStatus, { label: string; hue: string }> = {
   done:   { label: "เสร็จแล้ว", hue: "mint" },
 };
 const EDGE_HUES: EdgeHue[] = ["cyan", "amber", "mint", "violet", "rose"];
+const HUE_LABELS: Record<EdgeHue, string> = { cyan: "ฟ้า", amber: "ส้ม", mint: "เขียว", violet: "ม่วง", rose: "ชมพู" };
 const COLW = 262, ROWH = 118;
 
 const isKind = (v: unknown): v is NodeKind => typeof v === "string" && v in KINDS;
@@ -152,6 +154,15 @@ let dirty = false;                          // local edits not written yet — d
 let myId: string | null = null, myName = "";
 let activity: ActivityItem[] = [];
 const nameCache = new Map<string, string>();
+
+/* several people on one board (Node server only) */
+let baseRev = 0;                            // the server revision `lastSaved` is a copy of
+let pendingLog: ActivityItem[] = [];        // activity lines the server has not got yet
+let peers: Peer[] = [];                     // everyone else with this board open
+let events: EventSource | null = null;      // pushes "changed" and "who is here"
+let holdInspector = false;                  // a remote update must not wipe what someone is typing
+let sentSel: string | null = null;          // the pick others were last told about
+const ME_KEY = "spider-process:me", NAME_KEY = "spider-process:name";
 
 /* ---------- geometry ---------- */
 
@@ -619,6 +630,8 @@ function applyView(): void {
 }
 
 function statusColor(s: NodeStatus): string { return "var(--" + (STATUSES[s] ?? STATUSES.todo).hue + ")"; }
+/** Border colour of a node: one per kind (--k-* tokens in index.html), so the kind reads at a glance. */
+function kindColor(k: NodeKind): string { return "var(--k-" + (k in KINDS ? k : "process") + ")"; }
 
 /**
  * The status as a small mark inside the node, so it reads without relying on
@@ -675,7 +688,7 @@ function render(): void {
   applyView();
   $("emptyState").hidden = !loaded || scopeNodes().length > 0 || currentParent !== null;
   renderList();
-  renderInspector();
+  if (!holdInspector) renderInspector();
   renderGoalLine();
   renderCrumbs();
 }
@@ -750,7 +763,13 @@ function renderEdges(): void {
       if (isHandle((ev as PointerEvent).relatedTarget)) return;   // heading for the handle
       if (hoverEdge === e.id) setHoverEdge(null);
     });
-    hit.addEventListener("click", (ev: Event) => { ev.stopPropagation(); selectEdge(e.id); });
+    // Pick on press: left to bubble, the press would start the canvas's selection box,
+    // which captures the pointer — the click then lands on the canvas and unpicks.
+    hit.addEventListener("pointerdown", (ev: PointerEvent) => {
+      if (spaceHeld || ev.button !== 0) return;   // hand tool wins
+      ev.stopPropagation();
+      selectEdge(e.id);
+    });
     g.appendChild(hit);
 
     // A picked line moves above the nodes: where it runs under a box it would
@@ -844,14 +863,15 @@ function renderNodes(): void {
     if (pickedNodes.has(n.id)) g.classList.add("sel");
     if (rel && !rel.set.has(n.id)) g.classList.add("dim");
 
-    const sc = statusColor(n.status);
+    const sc = statusColor(n.status);   // left bar + status mark
+    const kc = kindColor(n.kind);       // border
     const w = k.w, h = k.h;
     const inside = k.shape === "rect" || k.shape === "pill" || k.shape === "doc";
 
     if (inside) {
       g.appendChild(el("rect", {
         class: "shape", x: -w / 2, y: -h / 2, width: w, height: h,
-        rx: k.shape === "pill" ? h / 2 : 10, fill: "var(--bg-3)", stroke: sc,
+        rx: k.shape === "pill" ? h / 2 : 10, fill: "var(--bg-3)", stroke: kc,
       }));
       g.appendChild(el("rect", {
         x: -w / 2, y: -h / 2, width: 4, height: h,
@@ -866,14 +886,14 @@ function renderNodes(): void {
     } else if (k.shape === "diamond") {
       g.appendChild(el("path", {
         class: "shape", d: `M 0 ${-h / 2} L ${w / 2} 0 L 0 ${h / 2} L ${-w / 2} 0 Z`,
-        fill: "var(--bg-3)", stroke: sc,
+        fill: "var(--bg-3)", stroke: kc,
       }));
     } else {
-      g.appendChild(el("circle", { class: "shape", r: w / 2, fill: "var(--bg-3)", stroke: sc }));
+      g.appendChild(el("circle", { class: "shape", r: w / 2, fill: "var(--bg-3)", stroke: kc }));
       const r2 = w / 2 * 0.62;
       g.appendChild(el("path", {
         d: `M ${-r2} ${-r2} L ${r2} ${r2} M ${r2} ${-r2} L ${-r2} ${r2}`,
-        stroke: sc, "stroke-width": "1.6", fill: "none", opacity: ".75",
+        stroke: kc, "stroke-width": "1.6", fill: "none", opacity: ".75",
       }));
     }
 
@@ -926,6 +946,30 @@ function renderNodes(): void {
         class: "ring", x: -w / 2 - 5, y: -h / 2 - 5, width: w + 10, height: h + 10,
         rx: k.shape === "pill" ? (h + 10) / 2 : 14,
       }));
+    }
+
+    // someone else has this node picked: their colour, dashed, with their name on it
+    const watchers = peers.filter((p) => p.sel === n.id);
+    if (watchers.length) {
+      const c = peerColor(watchers[0]!.client);
+      const pad = 10;
+      g.appendChild(k.shape === "diamond"
+        ? el("path", { class: "peer-ring", stroke: c, d: `M 0 ${-h / 2 - pad - 3} L ${w / 2 + pad + 3} 0 L 0 ${h / 2 + pad + 3} L ${-w / 2 - pad - 3} 0 Z` })
+        : k.shape === "gate"
+          ? el("circle", { class: "peer-ring", stroke: c, r: w / 2 + pad })
+          : el("rect", {
+              class: "peer-ring", stroke: c, x: -w / 2 - pad, y: -h / 2 - pad, width: w + pad * 2, height: h + pad * 2,
+              rx: k.shape === "pill" ? (h + pad * 2) / 2 : 16,
+            }));
+      const label = watchers.map((p) => p.name || "ไม่ระบุชื่อ").join(", ");
+      const tw = Math.min(220, label.length * 7 + 14);
+      const top = (k.shape === "rect" || k.shape === "doc" ? -h / 2 - pad : -h / 2 - pad - 4) - 18;
+      const tag = el("g", { transform: `translate(${-w / 2 - pad} ${top})` });
+      tag.appendChild(el("rect", { width: tw, height: 18, rx: 5, fill: c }));
+      const tt = el("text", { class: "peer-tag", x: 7, y: 13 });
+      tt.textContent = label;
+      tag.appendChild(tt);
+      g.appendChild(tag);
     }
 
     // out port
@@ -1006,6 +1050,7 @@ function renderList(): void {
     const kd = document.createElement("span");
     kd.className = "kd";
     kd.textContent = KINDS[n.kind].label;
+    kd.style.color = kd.style.borderColor = kindColor(n.kind);
     b.append(sw, t, kd);
     b.addEventListener("click", () => { select(n.id); focusNode(n.id); });
     b.addEventListener("pointerenter", () => { hoverNode = n.id; renderEdges(); renderNodes(); });
@@ -1046,6 +1091,8 @@ function renderList(): void {
 /* ---------- inspector ---------- */
 
 function renderInspector(): void {
+  // every change of pick passes through here: tell the others what we are looking at
+  if (backend && selected !== sentSel) { sentSel = selected; sendPresence(); }
   const box = $("inspectorBody");
   const n = nodeById(selected);
   box.textContent = "";
@@ -1317,6 +1364,36 @@ function renderEdgeInspector(box: HTMLElement): void {
     e.label = v.trim();
     commit("แก้เงื่อนไขเส้น " + a.title + " → " + b.title);
   }, "เช่น ผ่าน / ไม่ผ่าน")));
+
+  // colour: automatic (spread by where the line starts) or one picked by hand
+  const hues = document.createElement("div");
+  hues.className = "seg";
+  const picked = e.hue && EDGE_HUES.includes(e.hue) ? e.hue : null;
+  const hueBtn = (label: string, swatch: EdgeHue, on: boolean, apply: () => void, title?: string): void => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.setAttribute("aria-pressed", String(on));
+    if (on) b.style.color = "var(--" + swatch + ")";
+    if (title) b.title = title;
+    const sw = document.createElement("span");
+    sw.className = "sw";
+    sw.style.background = "var(--" + swatch + ")";
+    b.append(sw, document.createTextNode(label));
+    b.addEventListener("click", () => { if (!on) { pushUndo(); apply(); } });
+    hues.appendChild(b);
+  };
+  const auto = (() => { const t = { ...e }; delete t.hue; return hueForEdge(t); })();
+  hueBtn("อัตโนมัติ", auto, !picked, () => {
+    delete e.hue;
+    commit("ให้สีเส้น " + a.title + " → " + b.title + " เลือกเอง");
+  }, "แอปเลือกสีให้ ไล่ตามจุดต้นทาง เส้นที่แยกออกจากจุดเดียวกันจะได้สีต่างกัน");
+  for (const h of EDGE_HUES) {
+    hueBtn(HUE_LABELS[h], h, picked === h, () => {
+      e.hue = h;
+      commit("เปลี่ยนสีเส้น " + a.title + " → " + b.title + " เป็น" + HUE_LABELS[h]);
+    });
+  }
+  frag.appendChild(field("สีเส้น", hues));
 
   const custom = !!(e.fromSide || e.toSide);
   const note = document.createElement("p");
@@ -1592,29 +1669,13 @@ function scheduleSave(): void {
   saveTimer = setTimeout(() => void doSave(), 420);
 }
 async function doSave(): Promise<void> {
+  if (backend) return saveToServer();
   const str = JSON.stringify({ goal: G.goal, nodes: G.nodes, edges: G.edges });
   if (str === lastSaved) { dirty = false; return; }
   if (saving) { pendingSave = true; return; }
   saving = true;
   try {
-    if (backend) {
-      const r = await fetch("api/graph" + (boardId ? "?board=" + encodeURIComponent(boardId) : ""), {
-        method: "PUT",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ name: boardName, goal: G.goal, nodes: G.nodes, edges: G.edges, activity }),
-      });
-      if (r.status === 404) {
-        // the project was deleted somewhere else; fall back instead of recreating it
-        boardId = null;
-        lastSaved = "";
-        setSync("", "โปรเจคนี้ถูกลบไปแล้ว");
-        await loadBoards();
-        await pullGraph(true);
-        return;
-      }
-      if (!r.ok) throw new Error("HTTP " + r.status);
-      setSync("live", "บันทึกลงเซิร์ฟเวอร์แล้ว");
-    } else if (db && !readOnly) {
+    if (db && !readOnly) {
       await db.doc("graph/main").set({ goal: G.goal, nodes: G.nodes, edges: G.edges, by: CLIENT, at: Date.now() });
       setSync("live", "ซิงก์แล้ว");
     } else {
@@ -1636,6 +1697,149 @@ async function doSave(): Promise<void> {
     if (pendingSave) { pendingSave = false; void doSave(); }
   }
 }
+const EMPTY_GRAPH = JSON.stringify({ goal: { title: "", detail: "" }, nodes: [], edges: [] });
+
+/**
+ * Save to the Node server: only what changed since the version we last got,
+ * which the server lays over the newest one. Its answer is the merged map, so
+ * whatever others saved meanwhile shows up here straight away.
+ */
+async function saveToServer(): Promise<void> {
+  if (!boardId) return;
+  if (saving) { pendingSave = true; return; }
+  const sent = snapshot();
+  const patch: GraphPatch = diffGraph(JSON.parse(lastSaved || EMPTY_GRAPH) as Graph, JSON.parse(sent) as Graph);
+  const log = pendingLog;
+  if (isEmptyPatch(patch) && !log.length) { dirty = false; return; }
+  pendingLog = [];
+  saving = true;
+  let failed = false;
+  try {
+    const r = await fetch("api/graph/patch?board=" + encodeURIComponent(boardId), {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ base: baseRev, client: CLIENT, patch, log } satisfies PatchRequest),
+    });
+    if (r.status === 404) {
+      const why = (await r.json().catch(() => null) as { error?: string } | null)?.error ?? "";
+      if (why.includes("ถูกลบ")) {
+        // deleted somewhere else: fall back to another project instead of recreating it
+        failed = true;
+        setTimeout(() => void boardGone(), 0);
+        return;
+      }
+      // a server from before patches (not restarted since an update): save the whole map, as it used to
+      await legacyPut();   // `log` is already in `activity`
+      lastSaved = sent;
+      setSync("live", "บันทึกแล้ว (เซิร์ฟเวอร์รุ่นเก่า — แก้พร้อมกันยังไม่ได้)");
+      return;
+    }
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    adoptServer(await r.json() as StoredGraph & { id: string }, sent);
+    setSync("live", "บันทึกแล้ว");
+  } catch {
+    failed = true;
+    pendingLog = [...log, ...pendingLog];
+    setSync("", "ยังบันทึกไม่สำเร็จ — จะลองใหม่");
+    if (saveTimer) clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => void doSave(), 3000);
+  } finally {
+    saving = false;
+    if (!failed) {
+      if (pendingSave || pendingLog.length || snapshot() !== lastSaved) { pendingSave = false; scheduleSave(); }
+      else dirty = false;
+    }
+  }
+}
+async function legacyPut(): Promise<void> {
+  const r = await fetch("api/graph?board=" + encodeURIComponent(boardId ?? ""), {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ name: boardName, goal: G.goal, nodes: G.nodes, edges: G.edges, activity: activity.slice(0, 60) }),
+  });
+  if (!r.ok) throw new Error("HTTP " + r.status);
+}
+async function boardGone(): Promise<void> {
+  setSync("", "โปรเจคนี้ถูกลบไปแล้ว");
+  try { localStorage.removeItem(LAST_BOARD); } catch { /* private window */ }
+  await openBoard("");
+}
+
+/**
+ * Take a version from the server. `known` is the map the server already had
+ * from us (what we sent, or the last version we got): anything here that
+ * differs from it is ours and not saved yet, so it goes back on top.
+ */
+function adoptServer(j: Partial<StoredGraph> & { id?: string }, known: string): void {
+  adoptMeta(j);
+  const server = normalizeGraph(j);
+  const base = JSON.parse(known || EMPTY_GRAPH) as Graph;
+  const remote = diffGraph(base, server);
+  lastSaved = JSON.stringify(server);
+  if (isEmptyPatch(remote)) return;   // nothing new from anyone else
+
+  const pending = diffGraph(base, JSON.parse(snapshot()) as Graph);
+  // undo should take back only your own steps, never someone else's
+  const rebase = (s: string): string => JSON.stringify(applyPatch(JSON.parse(s) as Graph, remote));
+  undoStack = undoStack.map(rebase);
+  redoStack = redoStack.map(rebase);
+
+  reconcileInto(isEmptyPatch(pending) ? server : applyPatch(server, pending));
+  if (!isEmptyPatch(pending)) scheduleSave();
+  renderRemote();
+}
+/** Name, revision and activity that come with every version. */
+function adoptMeta(j: Partial<StoredGraph> & { id?: string }): void {
+  if (typeof j.id === "string") boardId = j.id;   // the server may have chosen for us
+  if (typeof j.rev === "number") baseRev = j.rev;
+  if (typeof j.name === "string" && j.name !== boardName) {
+    boardName = j.name;
+    const f = $<HTMLInputElement>("boardName");
+    if (document.activeElement !== f) f.value = boardName;
+  }
+  if (Array.isArray(j.activity)) {
+    const next = [...pendingLog, ...j.activity].slice(0, 60);
+    if (JSON.stringify(next) !== JSON.stringify(activity)) { activity = next; renderLog(); }
+  }
+}
+/**
+ * Move the merged map into G, keeping the very same objects for nodes and
+ * edges that still exist — a drag in progress or an open inspector holds on
+ * to them, and must keep working.
+ */
+function reconcileInto(next: Graph): void {
+  const keep = <T extends { id: string }>(old: T[], fresh: T[]): T[] => {
+    const byId = new Map(old.map((x) => [x.id, x]));
+    return fresh.map((f) => {
+      const o = byId.get(f.id) as Record<string, unknown> | undefined;
+      if (!o) return f;
+      for (const k of Object.keys(o)) if (!(k in f)) delete o[k];
+      Object.assign(o, f);
+      return o as unknown as T;
+    });
+  };
+  G.goal.title = next.goal.title;
+  G.goal.detail = next.goal.detail;
+  G.nodes = keep(G.nodes, next.nodes);
+  G.edges = keep(G.edges, next.edges);
+  for (const id of [...pickedNodes]) if (!nodeById(id)) pickedNodes.delete(id);
+  selected = pickedNodes.size === 1 ? pickedNodes.values().next().value ?? null : null;
+  if (selectedEdge && !G.edges.some((e) => e.id === selectedEdge)) selectedEdge = null;
+  if (hoverNode && !nodeById(hoverNode)) hoverNode = null;
+  if (currentParent && !nodeById(currentParent)) currentParent = null;
+}
+/** Redraw after someone else's change, leaving alone any field being typed in. */
+function renderRemote(): void {
+  const a = document.activeElement;
+  holdInspector = a instanceof HTMLElement && $("inspectorBody").contains(a)
+    && (a.tagName === "INPUT" || a.tagName === "TEXTAREA" || a.tagName === "SELECT");
+  try { render(); } finally { holdInspector = false; }
+  const gt = $<HTMLInputElement>("goalTitle"), gd = $<HTMLTextAreaElement>("goalDetail");
+  if (document.activeElement !== gt) gt.value = G.goal.title || "";
+  if (document.activeElement !== gd) gd.value = G.goal.detail || "";
+  syncUndoButtons();
+}
+
 function setSync(cls: string, text: string): void {
   $("syncPill").className = "pill" + (cls ? " " + cls : "");
   $("syncTxt").textContent = text;
@@ -1645,8 +1849,10 @@ function setSync(cls: string, text: string): void {
 
 let logTimer: ReturnType<typeof setTimeout> | null = null;
 function addLog(text: string, who: ActivityItem["who"]): void {
-  activity.unshift({ t: Date.now(), who, uid: myId ?? "", text });
+  const item: ActivityItem = { t: Date.now(), who, uid: myId ?? "", ...(myName ? { name: myName } : {}), text };
+  activity.unshift(item);
   if (activity.length > 60) activity.length = 60;
+  if (backend) pendingLog.unshift(item);
   renderLog();
   if (logTimer) clearTimeout(logTimer);
   logTimer = setTimeout(() => {
@@ -1668,7 +1874,8 @@ function renderLog(): void {
     t.className = "txt";
     t.appendChild(document.createTextNode(a.text));
     const s = document.createElement("span");
-    s.textContent = (a.who === "ai" ? "Claude" : nameFor(a.uid)) + " · " + timeAgo(a.t);
+    s.textContent = (a.who === "ai" ? "Claude" : a.uid && a.uid === myId ? myName || "คุณ" : a.name || nameFor(a.uid))
+      + " · " + timeAgo(a.t);
     t.appendChild(s);
     li.append(w, t);
     ul.appendChild(li);
@@ -2313,34 +2520,35 @@ function autoLayoutUnpinned(): void {
 
 /* ---------- boot ---------- */
 
+/**
+ * Fill whatever a stored map left out. Anything left inside a node that no
+ * longer exists would be invisible at every level, so it comes up to the top.
+ */
+function normalizeGraph(data: GraphInput | null): Graph {
+  return tidyGraph({
+    goal: { title: data?.goal?.title ?? "", detail: data?.goal?.detail ?? "" },
+    nodes: Array.isArray(data?.nodes)
+      ? data.nodes.map((n) => ({
+          x: 0, y: 0, pinned: false, title: "", detail: "", owner: "",
+          status: "todo" as NodeStatus, kind: "process" as NodeKind, ...n,
+        }))
+      : [],
+    // an id made up from the ends, so every browser makes up the same one
+    edges: Array.isArray(data?.edges)
+      ? data.edges.map((e) => ({ id: "e_" + e.from + "_" + e.to, label: "", ...e }))
+      : [],
+  });
+}
+
 function loadInto(data: GraphInput | null, fromRemote?: boolean): void {
-  G.goal = data?.goal ?? { title: "", detail: "" };
-  G.nodes = Array.isArray(data?.nodes)
-    ? data.nodes.map((n) => ({
-        x: 0, y: 0, pinned: false, title: "", detail: "", owner: "",
-        status: "todo" as NodeStatus, kind: "process" as NodeKind, ...n,
-      }))
-    : [];
-  G.edges = Array.isArray(data?.edges)
-    ? data.edges.map((e) => ({ id: uid("e"), label: "", ...e }))
-    : [];
-  // Anything left inside a node that no longer exists would be invisible at
-  // every level: bring it back up to the top rather than lose it.
-  const present = new Set(G.nodes.map((n) => n.id));
-  let rescued = 0;
-  for (const n of G.nodes) {
-    if (n.parent && !present.has(n.parent)) { delete n.parent; rescued++; }
-  }
-  if (rescued) {
-    const live = new Set(G.nodes.map((n) => n.id));
-    for (const e of G.edges) if (e.parent && !live.has(e.parent)) delete e.parent;
-    console.warn(`[spider] ย้าย ${rescued} จุดที่ค้างอยู่ในกล่องที่ถูกลบ กลับขึ้นชั้นบนสุด`);
-  }
+  const g = normalizeGraph(data);
+  G.goal = g.goal; G.nodes = g.nodes; G.edges = g.edges;
+  // what the store holds, before any layout of our own — so a layout gets saved with the next edit
+  lastSaved = JSON.stringify(g);
   if (G.nodes.length && !G.nodes.some((n) => n.pinned)) autoLayout();
   if (selected && !nodeById(selected)) selected = null;
   $<HTMLInputElement>("goalTitle").value = G.goal.title || "";
   $<HTMLTextAreaElement>("goalDetail").value = G.goal.detail || "";
-  lastSaved = JSON.stringify({ goal: G.goal, nodes: G.nodes, edges: G.edges });
   loaded = true;
   render();
   if (!fromRemote) fitStart();
@@ -2655,9 +2863,121 @@ async function connectBackend(health: HealthResponse): Promise<void> {
   sendBtn.disabled = !health.claude;
   sendBtn.textContent = health.claude ? "ให้ AI แก้ผัง" : "เครื่องนี้ยังไม่มี claude CLI";
   try { boardId = localStorage.getItem(LAST_BOARD); } catch { /* private window */ }
+  loadIdentity();
   await pullGraph(true);
+  openEvents();
   await loadBoards();
-  setInterval(() => void pullGraph(false), 3000);
+  // the event stream does the work; polling is only the fallback while it is down
+  setInterval(() => { if (events?.readyState !== EventSource.OPEN) void pullGraph(false); }, 3000);
+  setInterval(() => void pullGraph(false), 30000);
+}
+
+/* ---------- several people at once ---------- */
+
+/** Who this browser is to everyone else: a lasting id and a name, both kept in localStorage. */
+function loadIdentity(): void {
+  try {
+    myId = localStorage.getItem(ME_KEY);
+    if (!myId) { myId = uid("u"); localStorage.setItem(ME_KEY, myId); }
+    myName = localStorage.getItem(NAME_KEY) ?? "";
+  } catch { myId = myId ?? uid("u"); }
+  if (!myName) {
+    myName = "ผู้ใช้ " + (myId ?? "").slice(-3).toUpperCase();
+    try { localStorage.setItem(NAME_KEY, myName); } catch { /* private window */ }
+  }
+}
+function renameMe(): void {
+  const v = window.prompt("ชื่อที่คนอื่นจะเห็น", myName)?.trim();
+  if (!v) return;
+  myName = v.slice(0, 40);
+  try { localStorage.setItem(NAME_KEY, myName); } catch { /* private window */ }
+  renderPeers();
+  renderLog();
+  sendPresence();
+}
+
+/** Live updates for the open board: changes by others, and who is here. */
+function openEvents(): void {
+  events?.close();
+  events = null;
+  peers = [];
+  renderPeers();
+  if (!boardId) return;
+  const es = new EventSource("api/events?board=" + encodeURIComponent(boardId) + "&client=" + encodeURIComponent(CLIENT));
+  events = es;
+  es.addEventListener("open", () => {
+    sentSel = selected;
+    sendPresence(true);
+    void pullGraph(false);   // catch up on anything missed while disconnected
+  });
+  es.addEventListener("change", (ev) => {
+    const d = JSON.parse((ev as MessageEvent<string>).data) as { rev: number; by: string };
+    if (d.by !== CLIENT && d.rev > baseRev) void pullGraph(false);
+  });
+  es.addEventListener("presence", (ev) => {
+    peers = (JSON.parse((ev as MessageEvent<string>).data) as Peer[]).filter((p) => p.client !== CLIENT);
+    renderPeers();
+    renderNodes();
+  });
+  es.addEventListener("boards", () => void loadBoards());
+  es.addEventListener("gone", () => void boardGone());
+  es.addEventListener("error", () => { if (es.readyState === EventSource.CONNECTING) setSync("", "กำลังต่อใหม่"); });
+}
+
+let presenceTimer: ReturnType<typeof setTimeout> | null = null;
+function sendPresence(now = false): void {
+  if (!backend || !events) return;
+  if (presenceTimer) clearTimeout(presenceTimer);
+  presenceTimer = setTimeout(() => {
+    void fetch("api/presence", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ client: CLIENT, name: myName, sel: selected } satisfies Peer),
+    }).catch(() => {});
+  }, now ? 0 : 150);
+}
+
+const PEER_COLORS = ["#e5484d", "#f76b15", "#30a46c", "#0090ff", "#8e4ec6", "#d6409f", "#12a594", "#978365"];
+function peerColor(client: string): string {
+  let h = 0;
+  for (const ch of client) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return PEER_COLORS[h % PEER_COLORS.length]!;
+}
+/** First letter of a name; a Thai leading vowel (เ แ โ ใ ไ) is skipped so the consonant shows. */
+function initial(name: string): string {
+  return Array.from(name.trim().replace(/^[เแโใไ]/, ""))[0]?.toUpperCase() ?? "?";
+}
+function renderPeers(): void {
+  const box = $("peers");
+  box.textContent = "";
+  box.hidden = !backend;
+  if (!backend) return;
+  const shown = peers.slice(0, 5);
+  for (const p of shown) {
+    const c = document.createElement("span");
+    c.className = "peer";
+    c.style.background = peerColor(p.client);
+    c.textContent = initial(p.name);
+    const n = p.sel ? nodeById(p.sel) : null;
+    c.title = (p.name || "ไม่ระบุชื่อ") + (n ? " · กำลังดู “" + (n.title || "จุดหนึ่ง") + "”" : " · เปิดผังนี้อยู่");
+    box.appendChild(c);
+  }
+  if (peers.length > shown.length) {
+    const more = document.createElement("span");
+    more.className = "peer more";
+    more.textContent = "+" + (peers.length - shown.length);
+    more.title = peers.slice(shown.length).map((p) => p.name || "ไม่ระบุชื่อ").join(", ");
+    box.appendChild(more);
+  }
+  const me = document.createElement("button");
+  me.type = "button";
+  me.className = "peer me";
+  me.style.background = peerColor(CLIENT);
+  me.textContent = initial(myName);
+  me.title = "คุณ: " + myName + " — คลิกเพื่อเปลี่ยนชื่อ"
+    + (peers.length ? " · กำลังแก้ร่วมกัน " + (peers.length + 1) + " คน" : "");
+  me.addEventListener("click", renameMe);
+  box.appendChild(me);
 }
 
 /* ---------- projects (one file each, like folders) ---------- */
@@ -2694,15 +3014,23 @@ async function openBoard(id: string): Promise<void> {
   setPicked([]);
   selectedEdge = null;
   activity = [];
+  pendingLog = [];
   lastSaved = "";
+  baseRev = 0;
   dirty = false;
   loaded = false;
+  if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
   await pullGraph(true);
+  openEvents();
   await loadBoards();
 }
 
 async function pullGraph(first: boolean): Promise<void> {
-  if (dirty || saving || drag || link) return;   // never clobber an edit in progress
+  if (!first) {
+    if (saving || drag || link) return;   // the save's answer brings the newest version anyway
+    // unsaved edits here: save now — the answer is the merged map
+    if (dirty) { if (saveTimer) clearTimeout(saveTimer); void doSave(); return; }
+  }
   let j: (Partial<StoredGraph> & { id?: string }) | null = null;
   try {
     const q = boardId ? "?board=" + encodeURIComponent(boardId) : "";
@@ -2713,27 +3041,19 @@ async function pullGraph(first: boolean): Promise<void> {
     if (first) { loaded = true; render(); }
     return;
   }
-  setSync("live", "ต่อเซิร์ฟเวอร์แล้ว");
+  if (!saving) setSync("live", "ต่อเซิร์ฟเวอร์แล้ว");
   if (!j) {
     if (first) { loaded = true; render(); }
     return;
   }
-  if (typeof j.id === "string") boardId = j.id;   // the server may have chosen for us
-  if (typeof j.name === "string" && j.name !== boardName) {
-    boardName = j.name;
-    $<HTMLInputElement>("boardName").value = boardName;
-  }
-  if (Array.isArray(j.activity) && JSON.stringify(j.activity) !== JSON.stringify(activity)) {
-    activity = j.activity;
-    renderLog();
-  }
-  const incoming = JSON.stringify({ goal: j.goal, nodes: j.nodes ?? [], edges: j.edges ?? [] });
-  if (incoming === lastSaved) {
-    if (!loaded) { loaded = true; render(); }
+  if (first || !loaded) {
+    adoptMeta(j);
+    loadInto(j, loaded);
     return;
   }
-  loadInto(j, loaded);
-  lastSaved = incoming;   // compare against what the server actually holds
+  // an answer that crossed a save in flight, or is no newer than what we have
+  if (saving || (typeof j.rev === "number" && j.rev <= baseRev)) return;
+  adoptServer(j, lastSaved);
 }
 
 /* ---------- capabilities (when served as a claude.ai artifact) ---------- */

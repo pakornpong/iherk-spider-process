@@ -34,19 +34,21 @@ create table if not exists boards (
   updated_at timestamptz not null default now()
 );
 create index if not exists boards_name_idx on boards (name);
+alter table boards add column if not exists rev bigint not null default 0;
 `;
 
 export async function postgresStore(url: string): Promise<Store> {
   const pool = new pg.Pool({ connectionString: url, max: 4 });
   await pool.query(SCHEMA);   // throws here if the database cannot be reached
 
-  const shape = (id: string, name: string, data: Record<string, unknown>, at: string): StoredGraph => ({
+  const shape = (id: string, name: string, data: Record<string, unknown>, at: string, rev: number): StoredGraph => ({
     name,
     goal: (data["goal"] as StoredGraph["goal"]) ?? { title: "", detail: "" },
     nodes: (data["nodes"] as StoredGraph["nodes"]) ?? [],
     edges: (data["edges"] as StoredGraph["edges"]) ?? [],
     activity: (data["activity"] as StoredGraph["activity"]) ?? [],
     savedAt: at,
+    rev,
   });
 
   return {
@@ -71,20 +73,20 @@ export async function postgresStore(url: string): Promise<Store> {
     },
 
     async read(id: string): Promise<StoredGraph | null> {
-      const { rows } = await pool.query<{ name: string; data: Record<string, unknown>; updated_at: Date }>(
-        "select name, data, updated_at from boards where id = $1", [id],
+      const { rows } = await pool.query<{ name: string; data: Record<string, unknown>; updated_at: Date; rev: string }>(
+        "select name, data, updated_at, rev from boards where id = $1", [id],
       );
       const r = rows[0];
-      return r ? shape(id, r.name, r.data, r.updated_at.toISOString()) : null;
+      return r ? shape(id, r.name, r.data, r.updated_at.toISOString(), Number(r.rev)) : null;
     },
 
     async write(id: string, b: StoredGraph): Promise<void> {
       await pool.query(
-        `insert into boards (id, name, data, updated_at)
-              values ($1, $2, $3::jsonb, now())
+        `insert into boards (id, name, data, rev, updated_at)
+              values ($1, $2, $3::jsonb, $4, now())
          on conflict (id) do update
-              set name = excluded.name, data = excluded.data, updated_at = now()`,
-        [id, b.name, JSON.stringify({ goal: b.goal, nodes: b.nodes, edges: b.edges, activity: b.activity })],
+              set name = excluded.name, data = excluded.data, rev = excluded.rev, updated_at = now()`,
+        [id, b.name, JSON.stringify({ goal: b.goal, nodes: b.nodes, edges: b.edges, activity: b.activity }), b.rev ?? 0],
       );
     },
 
