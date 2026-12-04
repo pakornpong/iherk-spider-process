@@ -175,6 +175,8 @@ export interface HealthResponse {
   app: "spider-process";
   claude: boolean;
   model: string;
+  /** Where boards are kept: "postgres" or "files" (empty while still starting). */
+  storage?: "postgres" | "files" | "";
 }
 
 export interface AiRequest {

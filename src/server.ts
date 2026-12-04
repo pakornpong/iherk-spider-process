@@ -27,12 +27,17 @@ import type {
   PatchRequest, Peer, StoredGraph,
 } from "./shared/types.ts";
 
-// .env sits next to package.json; without one everything falls back to defaults
-try { process.loadEnvFile(); } catch { /* no .env, that is fine */ }
+// .env sits next to package.json; without one everything falls back to defaults.
+// The Mac app's profiles set SPIDER_NO_ENV_FILE=1 and pass every setting
+// themselves, so a "personal" profile never picks up the work DATABASE_URL.
+if (!process.env.SPIDER_NO_ENV_FILE) {
+  try { process.loadEnvFile(); } catch { /* no .env, that is fine */ }
+}
 
 const ROOT = resolvePath(dirname(fileURLToPath(import.meta.url)), "..");
 const PUBLIC = join(ROOT, "public");
-const DATA = join(ROOT, "data");
+// Per-profile data folder (JSON boards, and what a fresh database is seeded from).
+const DATA = process.env.SPIDER_DATA_DIR ? resolvePath(process.env.SPIDER_DATA_DIR) : join(ROOT, "data");
 const DATABASE_URL = process.env.DATABASE_URL || "";
 
 const PORT = Number(process.env.SPIDER_PORT || 4300);
@@ -578,6 +583,7 @@ const server = createServer(async (req: IncomingMessage, res: ServerResponse) =>
         app: "spider-process",
         claude: await checkClaude(),
         model: CLAUDE_MODEL || "(ค่าเริ่มต้นของ claude CLI)",
+        storage: !store ? "" : store.describe().startsWith("PostgreSQL") ? "postgres" : "files",
       } satisfies HealthResponse);
     }
     if (p === "/api/boards" || p.startsWith("/api/boards/")) return await handleBoards(req, res, url);
@@ -619,7 +625,7 @@ async function openStore(): Promise<Store> {
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     console.error(`  ⚠ ต่อฐานข้อมูลไม่ได้ (${msg})`);
-    console.error("    ใช้ไฟล์ใน data/boards/ แทนไปก่อน แก้ DATABASE_URL ใน .env แล้วรันใหม่");
+    console.error(`    ใช้ไฟล์ใน ${DATA}/boards/ แทนไปก่อน แก้ DATABASE_URL แล้วรันใหม่`);
     return fileStore(DATA);
   }
 }

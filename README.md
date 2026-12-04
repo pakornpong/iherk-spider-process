@@ -39,6 +39,29 @@ log อยู่ที่ `logs/` (`pm2 logs spider-process`) แก้หน้
 เซิร์ฟเวอร์อ่าน `public/index.html` ใหม่ทุกครั้ง ส่วนแก้ฝั่งเซิร์ฟเวอร์หรือ `.env` ต้อง
 `pm2 restart spider-process` และถ้ารันด้วย PM2 อยู่ อย่าเปิด `npm run dev` ซ้อน เพราะจะชน port 4300
 
+### แอป Mac (`Spider Process.app`)
+
+```bash
+macos/build-app.sh --install
+```
+
+ได้แอปที่ `dist/Spider Process.app` และก๊อปไปไว้ที่ `~/Applications` ด้วย เปิดจาก Launchpad/Spotlight ได้เลย
+ตัวแอปเป็นหน้าต่าง WebKit ธรรมดา (Swift ไฟล์เดียว ไม่ใช้ Electron) ที่ชี้มายังเซิร์ฟเวอร์ตัวเดิม
+แอปจำ path ของโฟลเดอร์นี้และ `node` ที่ใช้ตอน build ไว้ ย้ายโฟลเดอร์หรือเปลี่ยน node ต้อง build ใหม่
+
+**โปรไฟล์** (เมนู โปรไฟล์ ⌘1…⌘9) — หนึ่งโปรไฟล์ต่อหนึ่งฐานข้อมูล เช่น ส่วนตัว / ที่ทำงาน
+
+| โปรไฟล์ | port | ค่าตั้ง | เซิร์ฟเวอร์ |
+|---|---|---|---|
+| ค่าเริ่มต้น (.env) | 4300 | `.env` ของโฟลเดอร์นี้ | ใช้ตัว PM2 ถ้ารันอยู่ ถ้าไม่มีแอปเปิดเอง (log: `logs/app.log`) |
+| ที่เพิ่มเอง | 4130–4139 (ต่อโปรไฟล์) | ชื่อ + `DATABASE_URL` ที่กรอกในแอป ไม่อ่าน `.env` | แอปเปิดเองตอนเลือก ปิดเมื่อสลับหรือออก |
+
+- ตั้งค่าเก็บที่ `~/Library/Application Support/Spider Process/profiles.json` (สิทธิ์ 600 เพราะมีรหัสผ่านใน URL)
+- `DATABASE_URL` ว่าง = เก็บเป็นไฟล์ใน `…/profiles/<id>/data/boards/` แยกกันต่อโปรไฟล์
+- ฐานข้อมูลใหม่ของโปรไฟล์จะไม่ถูก seed ด้วยผังใน `data/` ของโปรเจค ผังงานกับผังส่วนตัวจึงไม่ปนกัน
+- ชื่อผู้ใช้ ธีม และโปรเจคล่าสุดจำแยกต่อโปรไฟล์ (คนละ port = คนละ localStorage)
+- ฝั่งเซิร์ฟเวอร์รับ env `SPIDER_NO_ENV_FILE=1` (ไม่อ่าน `.env`) และ `SPIDER_DATA_DIR` (โฟลเดอร์ data) เพื่อรองรับเรื่องนี้
+
 ## โครงไฟล์
 
 ```
@@ -48,6 +71,7 @@ src/server.ts         เสิร์ฟไฟล์ + /api/ai + /api/graph + /a
 src/db.ts             ชั้นเก็บข้อมูล: PostgreSQL หรือไฟล์ JSON หลังหน้าตาเดียวกัน
 src/app/main.ts       ตัวแอปทั้งหมด (canvas, inspector, undo, ที่เก็บข้อมูล)
 src/index.html        เทมเพลต — markup กับ CSS พร้อมช่อง <!--APP_SCRIPT-->
+macos/                แอป Mac: SpiderProcess.swift, make-icon.swift, build-app.sh
 build.ts              bundle main.ts ด้วย esbuild แล้ว inline กลับเข้าเทมเพลต
 public/index.html     ผลลัพธ์จาก build (ไฟล์เดียวจบ ไม่ต้องแก้มือ)
 data/boards/<id>.json หนึ่งไฟล์ต่อหนึ่งโปรเจค สลับกันได้จากตัวเลือกบนแถบเครื่องมือ
